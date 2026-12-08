@@ -1,15 +1,11 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"os"
-	"os/signal"
 	"slices"
-	"syscall"
 	"text/tabwriter"
 
 	"github.com/zoolcoder/zc-care/internal/engine"
@@ -151,7 +147,7 @@ func applyUndo(dataDir string, chosen []journalEntry, p plan.Plan, yes bool, std
 			return errCancelled
 		}
 		fmt.Fprintln(stdout)
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := interruptible()
 		defer stop()
 		outcomes, runErr = engine.Run(ctx, p, stdout)
 		recordApply(dataDir, outcomes, viaUndo, stderr)

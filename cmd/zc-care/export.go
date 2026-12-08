@@ -8,11 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/zoolcoder/zc-care/internal/config"
@@ -93,7 +91,7 @@ func runExport(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if err := noOperands("export", flags); err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible()
 	defer stop()
 	snap, err := liveSnapshot(ctx, findConfig(*path), targets, stdin, stderr)
 	if err != nil {
@@ -139,7 +137,7 @@ func runDiff(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		bName = files[1]
 		b, err = readSnapshot(files[1])
 	} else {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := interruptible()
 		defer stop()
 		livePath, liveTargets := liveSide(a, *path, stderr)
 		b, err = liveSnapshot(ctx, livePath, liveTargets, stdin, stderr)

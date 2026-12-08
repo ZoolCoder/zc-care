@@ -11,10 +11,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/zoolcoder/toolshell/activity"
 	"github.com/zoolcoder/toolshell/mcp"
+	tsplan "github.com/zoolcoder/toolshell/plan"
 	"github.com/zoolcoder/zc-care/internal/config"
 	"github.com/zoolcoder/zc-care/internal/plan"
 	"github.com/zoolcoder/zc-care/plugin/skills"
@@ -73,132 +73,50 @@ func mcpServer(stateDir string) *mcp.Server {
 		},
 		Prompts:   mcp.Skills(skills.FS),
 		Resources: mcpResources(findConfig("")),
-		Run:       audited(stateDir, sanitized(structured(runCLI))),
+		Run:       ownConfig(structured(runCLI)),
 		StateDir:  stateDir,
 		ApplyCmd:  []string{"apply", "-via=an agent"},
+		// The audit log keeps the name it had before toolshell logged calls.
+		Audit: &activity.Log{Path: filepath.Join(stateDir, "mcp-audit.jsonl")},
 		Result: func(err error) bool {
 			return errors.Is(err, errDrift) || errors.Is(err, errManualOnly)
 		},
+		Refused: refusedBeforeRunning,
 		Cancelled: func(err error, args []string) error {
 			if !errors.Is(err, errCancelled) {
 				return err
 			}
 			terminal := slices.DeleteFunc(slices.Clone(args), func(a string) bool { return strings.HasPrefix(a, "-via") })
 			return fmt.Errorf("this plan deletes things, overwrites outside edits or runs scripts, which needs a person at a terminal. Ask the user to run: %s %s",
-				name, shellJoin(terminal))
+				name, mcp.ShellJoin(terminal))
 		},
 	}
 }
 
-// planTTL is how long a plan an agent saved stays appliable. A plan is shown
-// to a person; an old one was approved for a machine that has moved on.
-const planTTL = 10 * time.Minute
-
-// audited runs the CLI for the MCP server and logs every call, so the owner
-// can see what an agent read and changed. The log holds arguments, never
-// output.
-func audited(stateDir string, run command) command {
-	log := &activity.Log{Path: filepath.Join(stateDir, "mcp-audit.jsonl")}
-	return func(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-		err := freshPlan(stateDir, args)
-		if err == nil {
-			err = runSpent(stateDir, run, args, stdin, stdout, stderr)
-		}
-		ok := err == nil || errors.Is(err, errDrift) || errors.Is(err, errManualOnly)
-		_ = log.Append(activity.Entry{At: time.Now(), Kind: "mcp", Detail: strings.Join(args, " "), OK: ok})
-		return err
-	}
-}
-
-// freshPlan refuses an apply of a saved plan older than planTTL, or one that
-// carries a config of its own.
-func freshPlan(stateDir string, args []string) error {
-	file := planFile(stateDir, args)
-	if file == "" {
-		return nil
-	}
-	if err := ownConfig(file); err != nil {
-		return err
-	}
-	info, err := os.Stat(file)
-	if err != nil {
-		return nil // apply reports the missing file itself
-	}
-	if age := time.Since(info.ModTime()); age > planTTL {
-		return fmt.Errorf("this plan is %s old, older than %s: call plan again and show the user the new plan", age.Round(time.Minute), planTTL)
-	}
-	return nil
-}
-
-// planFile is the saved plan an apply names, or "" for any other call.
-func planFile(stateDir string, args []string) string {
-	if len(args) == 0 || args[0] != "apply" {
-		return ""
-	}
-	file := args[len(args)-1]
-	if filepath.Dir(file) != filepath.Join(stateDir, "plans") || !strings.HasSuffix(file, ".plan") {
-		return ""
-	}
-	return file
-}
-
-// runSpent runs the command. An apply of a saved plan first claims the plan by
-// renaming it, which only one caller can do, so two servers on one state
-// folder cannot apply one id. A run that applied actions spends the plan: its
-// files go, so the id cannot be applied twice, and the output ends with a
-// one-line digest. A run refused before it applied anything gives the plan
-// back.
-func runSpent(stateDir string, run command, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	file := planFile(stateDir, args)
-	if file == "" {
-		return run(args, stdin, stdout, stderr)
-	}
-	claimed := file + ".running"
-	if err := os.Rename(file, claimed); err != nil {
-		return errors.New("plan already applied or running: call the plan tool first")
-	}
-	saved, readErr := readSavedPlan(claimed)
-	err := run(append(slices.Clone(args[:len(args)-1]), claimed), stdin, stdout, stderr)
-	if refusedBeforeRunning(err) {
-		_ = os.Rename(claimed, file)
-		return err
-	}
-	_ = os.Remove(claimed)
-	_ = os.Remove(strings.TrimSuffix(file, ".plan") + ".flags.json")
-	if err != nil {
-		return err
-	}
-	if readErr == nil {
-		fmt.Fprintf(stdout, "\n%s\n", applyDigest(saved))
-	}
-	return nil
-}
-
 // refusedBeforeRunning is an apply that stopped before it applied anything:
-// nothing to run, a person's confirmation missing, or live state that moved.
-// Any other error may follow applied actions, so it spends the plan.
+// nothing to run, a person's confirmation missing, live state that moved, or
+// a plan naming another config. Any other error may follow applied actions,
+// so it spends the plan. Apply returns neither errDrift nor errManualOnly
+// today, and Result would answer them before this is asked.
 func refusedBeforeRunning(err error) bool {
 	return errors.Is(err, errDrift) || errors.Is(err, errManualOnly) || errors.Is(err, errCancelled) ||
-		(err != nil && strings.Contains(err.Error(), "re-run plan"))
+		errors.Is(err, errOtherConfig) || (err != nil && strings.Contains(err.Error(), "re-run plan"))
 }
 
-// ownConfig refuses a saved plan whose flags name a config. No tool saves one
-// now; a file left by an older server must not point apply at another config.
-func ownConfig(file string) error {
-	raw, err := os.ReadFile(strings.TrimSuffix(file, ".plan") + ".flags.json")
-	if err != nil {
-		return nil // apply reports the missing plan itself
-	}
-	var saved struct{ Flags []string }
-	if json.Unmarshal(raw, &saved) != nil {
-		return errors.New("this plan's saved flags are unreadable: call plan again")
-	}
-	for _, f := range saved.Flags {
-		if strings.HasPrefix(f, "-config") || strings.HasPrefix(f, "--config") {
-			return errors.New("this plan was made against another config: call plan again")
+var errOtherConfig = errors.New("this plan was made against another config: call plan again")
+
+// ownConfig refuses an apply that names a config. No tool takes one, so no
+// plan saved now carries one; a plan left by an older server must not point
+// apply at another config.
+func ownConfig(run command) command {
+	return func(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+		if len(args) > 0 && args[0] == "apply" && slices.ContainsFunc(args, func(a string) bool {
+			return strings.HasPrefix(a, "-config") || strings.HasPrefix(a, "--config")
+		}) {
+			return errOtherConfig
 		}
+		return run(args, stdin, stdout, stderr)
 	}
-	return nil
 }
 
 // applyDigest counts the actions a plan applied by kind; MANUAL ones were not
@@ -224,11 +142,14 @@ func applyDigest(s plan.Saved) string {
 	return line
 }
 
-// structured gives add, validate and remove an answer an agent can parse.
+// structured gives add, validate and remove an answer an agent can parse,
+// and ends an apply with a digest.
 func structured(run command) command {
 	return func(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		switch {
 		case len(args) == 0:
+		case args[0] == "apply":
+			return digested(run, args, stdin, stdout, stderr)
 		case args[0] == "add":
 			return structuredAdd(run, args, stdin, stdout, stderr)
 		case args[0] == "validate":
@@ -238,6 +159,23 @@ func structured(run command) command {
 		}
 		return run(args, stdin, stdout, stderr)
 	}
+}
+
+// digested ends an apply of a saved plan that ran with a one-line digest of
+// what it applied.
+func digested(run command, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	file := args[len(args)-1]
+	if strings.HasPrefix(file, "-") {
+		return run(args, stdin, stdout, stderr)
+	}
+	saved, readErr := readSavedPlan(file)
+	if err := run(args, stdin, stdout, stderr); err != nil {
+		return err
+	}
+	if readErr == nil {
+		fmt.Fprintf(stdout, "\n%s\n", applyDigest(saved))
+	}
+	return nil
 }
 
 // flagValue is the value of a -name=value argument, or "" when absent.
@@ -291,34 +229,17 @@ func structuredRemove(run command, args []string, stdin io.Reader, stdout, stder
 	cmd := []string{name, "remove"}
 	for _, a := range args {
 		if t, ok := strings.CutPrefix(a, "-target="); ok {
-			cmd = append(cmd, "-target", shellQuote(t))
+			cmd = append(cmd, "-target", mcp.ShellJoin([]string{t}))
 		}
 	}
 	// The server's own config, so the terminal edits what the agent planned.
-	cmd = append(cmd, "-config", shellQuote(findConfig("")))
-	cmd = append(cmd, shellQuote(flagValue(args, "remove")))
+	cmd = append(cmd, "-config", mcp.ShellJoin([]string{findConfig("")}))
+	cmd = append(cmd, mcp.ShellJoin([]string{flagValue(args, "remove")}))
 	planJSON := json.RawMessage(bytes.TrimSpace(out.Bytes()))
 	if !json.Valid(planJSON) {
 		planJSON, _ = json.Marshal(out.String())
 	}
 	return writeJSON(stdout, map[string]any{"appliable": false, "command": strings.Join(cmd, " "), "plan": planJSON})
-}
-
-func shellJoin(args []string) string {
-	quoted := make([]string, len(args))
-	for i, a := range args {
-		quoted[i] = shellQuote(a)
-	}
-	return strings.Join(quoted, " ")
-}
-
-var plainWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
-
-func shellQuote(s string) string {
-	if plainWord.MatchString(s) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // mcpResources serves the config and every manifest it names, so an agent
@@ -336,7 +257,7 @@ func mcpResources(path string) []mcp.Resource {
 			Read: func() (string, error) {
 				var b bytes.Buffer
 				err := runHistory([]string{"-json", "-n", "50"}, nil, &b, io.Discard)
-				return string(cleanOutput(b.Bytes())), err
+				return tsplan.CleanOutput(b.String()), err
 			}},
 	}
 	cfg, err := config.Load(path, nil)
@@ -352,63 +273,4 @@ func mcpResources(path string) []mcp.Resource {
 			Desc: "The " + t.Provider + " manifest of target " + t.Name + ": " + t.File, Read: file(t.File)})
 	}
 	return res
-}
-
-// sanitized strips control characters from everything the server returns:
-// provider text such as a package description could carry escape sequences
-// that rewrite a terminal or hide text from the person reading it.
-func sanitized(run command) command {
-	return func(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-		var out, errOut bytes.Buffer
-		err := run(args, stdin, &out, &errOut)
-		_, _ = stdout.Write(cleanOutput(out.Bytes()))
-		_, _ = io.WriteString(stderr, plan.Clean(errOut.String()))
-		if err != nil {
-			return cleanError{err}
-		}
-		return nil
-	}
-}
-
-// cleanError keeps the wrapped error for errors.Is and cleans its text.
-type cleanError struct{ error }
-
-func (e cleanError) Error() string { return plan.Clean(e.error.Error()) }
-func (e cleanError) Unwrap() error { return e.error }
-
-// cleanOutput cleans every string of a JSON document, keys included, or the
-// whole text when it is not JSON.
-func cleanOutput(b []byte) []byte {
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.UseNumber()
-	var doc any
-	if dec.Decode(&doc) != nil || dec.More() {
-		return []byte(plan.Clean(string(b)))
-	}
-	var out bytes.Buffer
-	enc := json.NewEncoder(&out)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if enc.Encode(cleanValue(doc)) != nil {
-		return []byte(plan.Clean(string(b)))
-	}
-	return bytes.TrimSpace(out.Bytes())
-}
-
-func cleanValue(v any) any {
-	switch x := v.(type) {
-	case string:
-		return plan.Clean(x)
-	case []any:
-		for i := range x {
-			x[i] = cleanValue(x[i])
-		}
-	case map[string]any:
-		cleaned := make(map[string]any, len(x))
-		for k, e := range x {
-			cleaned[plan.Clean(k)] = cleanValue(e)
-		}
-		return cleaned
-	}
-	return v
 }

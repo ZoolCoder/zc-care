@@ -1,8 +1,6 @@
 package manifest
 
 import (
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -79,31 +77,6 @@ func TestInsertRefusesALineBreakInTheSection(t *testing.T) {
 		if _, err := Insert([]byte(brewfile), section, "X"); err == nil {
 			t.Fatalf("section %q accepted", section)
 		}
-	}
-}
-
-func TestWriteFileReplacesInOneRenameAndKeepsASymlink(t *testing.T) {
-	dir := t.TempDir()
-	real, link := filepath.Join(dir, "real"), filepath.Join(dir, "link")
-	if err := os.WriteFile(real, []byte("old\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteFile(link, []byte("new\n"), 0o640); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := os.ReadFile(real)
-	info, _ := os.Lstat(link)
-	if string(b) != "new\n" || info.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("real %q, link mode %v", b, info.Mode())
-	}
-	if st, _ := os.Stat(real); st.Mode().Perm() != 0o640 {
-		t.Fatalf("mode %v", st.Mode())
-	}
-	if left, _ := filepath.Glob(filepath.Join(dir, ".*")); len(left) != 0 {
-		t.Fatalf("temp files left: %v", left)
 	}
 }
 

@@ -23,8 +23,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/zoolcoder/toolshell/fsutil"
 	"github.com/zoolcoder/zc-care/internal/config"
-	"github.com/zoolcoder/zc-care/internal/manifest"
 	"github.com/zoolcoder/zc-care/internal/plan"
 	"github.com/zoolcoder/zc-care/internal/provider"
 	"github.com/zoolcoder/zc-care/internal/sh"
@@ -283,7 +283,7 @@ func (p Provider) pointSaver(ctx context.Context, saver, page string) error {
 		return err
 	}
 	if err := p.r.Run(ctx, "codesign", "--force", "--sign", "-", saver); err != nil {
-		if rerr := manifest.WriteFile(plist, orig, info.Mode().Perm()); rerr != nil {
+		if rerr := fsutil.WriteFile(plist, orig, info.Mode().Perm()); rerr != nil {
 			return errors.Join(err, fmt.Errorf("put back %s: %w", plist, rerr))
 		}
 		return err

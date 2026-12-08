@@ -11,16 +11,15 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 
+	"github.com/zoolcoder/toolshell/fsutil"
+	tsplan "github.com/zoolcoder/toolshell/plan"
 	"github.com/zoolcoder/zc-care/internal/config"
 	"github.com/zoolcoder/zc-care/internal/engine"
-	"github.com/zoolcoder/zc-care/internal/manifest"
 	"github.com/zoolcoder/zc-care/internal/plan"
 	"github.com/zoolcoder/zc-care/internal/sh"
 )
@@ -150,6 +149,14 @@ func exitCode(err error) int {
 		return 3
 	}
 	return 1
+}
+
+// interruptible is a context the first Ctrl-C cancels, so an apply stops
+// between actions; a second Ctrl-C kills the process.
+func interruptible() (context.Context, context.CancelFunc) {
+	ctx, stop := tsplan.Interruptible(context.Background())
+	context.AfterFunc(ctx, stop)
+	return ctx, stop
 }
 
 type targetList []string
@@ -334,8 +341,9 @@ func runConfigured(cmd string, args []string, stdin io.Reader, stdout, stderr io
 	if err != nil {
 		return err
 	}
-	// Ctrl-C stops apply between actions, so the ones that ran are still logged.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// Ctrl-C stops apply between actions, so the ones that ran are still logged;
+	// a second one kills the process.
+	ctx, stop := interruptible()
 	defer stop()
 
 	switch cmd {
@@ -602,7 +610,7 @@ func savePlan(s plan.Saved, path string) error {
 	// 0600: a plan names paths and resources, which is nobody else's
 	// business on a shared machine. Through a temp file, so a failed write
 	// leaves the old plan whole.
-	if err := manifest.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+	if err := fsutil.WriteFile(path, buf.Bytes(), 0o600); err != nil {
 		return fmt.Errorf("save plan: %w", err)
 	}
 	return nil

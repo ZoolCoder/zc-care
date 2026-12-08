@@ -6,6 +6,8 @@ github.com/google/renameio v0.1.0 h1:GOZbcHa3HfsPKPlmyPyN2KEohoMXOhdMbHrvbpl2QaA
 github.com/google/renameio v0.1.0/go.mod h1:KWCgfxg9yswjAJkECMjeO8J8rahYeXnNhOm40UhjYkI=
 github.com/zoolcoder/toolshell v0.4.0 h1:eoGCKjaLzLZp3pDUAm2Q6xk2Zc3OiE0RjvKiAXNv8ac=
 github.com/zoolcoder/toolshell v0.4.0/go.mod h1:tPnnJqaAUnXHVjD8ghDxcuVM0lqNxW/nM6PQc18oxpU=
+github.com/zoolcoder/toolshell v0.5.0 h1:I1xGbGkrBZIjoUDMduSeqTgQXmaa9y4tMeKXeUPPPis=
+github.com/zoolcoder/toolshell v0.5.0/go.mod h1:tPnnJqaAUnXHVjD8ghDxcuVM0lqNxW/nM6PQc18oxpU=
 golang.org/x/mod v0.42.0 h1:ICeL3t2L30ljSPHHxDnR4fqVcBt/zR2zJAb9juavmQg=
 golang.org/x/mod v0.42.0/go.mod h1:u5fzIrRInkL8MaO1cbRkUHT64v303YIT5KEqpNr7jRs=
 golang.org/x/sync v0.24.0 h1:iqiDrGoDgyuvAKrhLQthUEzU/R378N78gXbBjxed7oA=

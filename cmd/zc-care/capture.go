@@ -7,9 +7,9 @@ import (
 	"io"
 	"os"
 
+	"github.com/zoolcoder/toolshell/fsutil"
 	"github.com/zoolcoder/zc-care/internal/config"
 	"github.com/zoolcoder/zc-care/internal/engine"
-	"github.com/zoolcoder/zc-care/internal/manifest"
 )
 
 // runCapture writes the selected target's manifest from what this machine
@@ -42,7 +42,7 @@ func writeCapture(t config.Target, data []byte, out string, force bool, stdout i
 // the mode is 0600 whatever the old file had and a failure leaves it intact.
 func writeFile(path string, data []byte, force bool) error {
 	if force {
-		return manifest.WriteFile(path, data, 0o600)
+		return fsutil.WriteFile(path, data, 0o600)
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, os.ErrExist) {

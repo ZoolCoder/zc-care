@@ -138,12 +138,13 @@ func TestWriteHidesWhatSteersATerminal(t *testing.T) {
 }
 
 func TestUnsafeCatchesWhatDrawsNothing(t *testing.T) {
-	for _, r := range "\u2028\u2029\u034f\u115f\u1160\u17b4\u180b\u3164\uffa0\u2800\ufe0f\U000e0100" {
+	for _, r := range "\u2028\u2029\u034f\u115f\u1160\u17b4\u180b\u3164\uffa0\u2800\ufe0f\U000e0100\u2065\ufff0" {
 		if !Unsafe(r) {
 			t.Errorf("%U passes", r)
 		}
 	}
-	for _, r := range "aé日🙂\t\n" {
+	// The joiners stay: Persian words and emoji sequences need them.
+	for _, r := range "aé日🙂\t\n\u200c\u200d" {
 		if Unsafe(r) {
 			t.Errorf("%U is refused", r)
 		}
