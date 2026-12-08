@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/zoolcoder/toolshell/fsutil"
 	"github.com/zoolcoder/zc-care/internal/config"
 	"github.com/zoolcoder/zc-care/internal/manifest"
 	"github.com/zoolcoder/zc-care/internal/provider"
@@ -77,5 +78,5 @@ func writeFile(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return manifest.WriteFile(path, data, info.Mode().Perm())
+	return fsutil.WriteFile(path, data, info.Mode().Perm())
 }

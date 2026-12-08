@@ -133,3 +133,36 @@ func TestBeginMarkerWithoutEndIsCorrupt(t *testing.T) {
 		t.Fatalf("codex err %v", err)
 	}
 }
+
+// An agent config is often a dotfile link: the write lands in the linked
+// file and the link stays. A link to nothing is refused, not replaced.
+func TestWriteFileKeepsASymlinkAndRefusesADanglingOne(t *testing.T) {
+	dir := t.TempDir()
+	real, link := filepath.Join(dir, "real.json"), filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(real, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(link, []byte(`{"a":1}`), true); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was replaced: %v", err)
+	}
+	if b, _ := os.ReadFile(real); string(b) != `{"a":1}` {
+		t.Fatalf("linked file = %q", b)
+	}
+
+	dangling := filepath.Join(dir, "gone.json")
+	if err := os.Symlink(filepath.Join(dir, "missing.json"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(dangling, []byte("{}"), true); err == nil {
+		t.Fatal("a dangling link was written through")
+	}
+	if info, err := os.Lstat(dangling); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the dangling link was replaced: %v", err)
+	}
+}

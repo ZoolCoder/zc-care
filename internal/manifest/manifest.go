@@ -10,8 +10,6 @@ package manifest
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -126,31 +124,6 @@ func Line(entry, why string) (string, error) {
 		return entry, nil
 	}
 	return entry + " # " + why, nil
-}
-
-// WriteFile replaces path with data in one rename, so a crash or a reader at
-// the same moment sees the old file or the new one, never half. It writes
-// through a symlink instead of replacing it.
-func WriteFile(path string, data []byte, perm os.FileMode) error {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp.Name(), perm); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
 }
 
 type line struct {
