@@ -1,6 +1,6 @@
 cask "zc-care" do
-  version "0.5.0"
-  sha256 "5271d0a50d42494c1cdee3bd8bbbb7abb8cb3c27cbb8e903946ba5106c023730"
+  version "0.5.1"
+  sha256 "0cf7a616a5e0d186f70fc28e6370de1477572a21628b67e340a3259d3c989bcc"
 
   url "https://github.com/zoolcoder/zc-care/releases/download/v#{version}/ZCCare_#{version}.zip"
   name "ZC Care"
