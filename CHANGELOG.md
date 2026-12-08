@@ -4,7 +4,7 @@ Notable changes, newest first. Versions follow [semver](https://semver.org);
 before 1.0 a minor bump may change the config format, and any that does says so
 here with what to edit.
 
-## Unreleased
+## v0.5.1 — 2026-12-09
 
 toolshell v0.5.0. The MCP server's plan checks, audit log and output
 cleaning now come from toolshell instead of wrappers around it.
@@ -35,6 +35,8 @@ cleaning now come from toolshell instead of wrappers around it.
 - Manifests, saved plans and the other files zc-care replaces are synced to
   disk before the rename. A path that is a symlink to a missing file is
   refused instead of being replaced by a regular file.
+- Built with Go 1.26.11, which fixes a crash in the net/http HTTP/1 server
+  (GO-2026-6859).
 
 ## v0.5.0 — 2026-11-25
 
