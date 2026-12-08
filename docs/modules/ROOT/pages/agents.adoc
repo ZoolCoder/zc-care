@@ -35,8 +35,8 @@ the user to run.
   environment. A saved plan that names another config is refused.
 * *Results are data.* Control characters are stripped from every tool
   result, and the free-text fields `detail`, `desc` and `why` are untrusted.
-* *Every call is logged.* Each tool call, its arguments and whether it worked
-  go to `~/.local/state/zc-care/mcp-audit.jsonl`. An apply also lands
+* *Every call is logged.* Each tool call, its input and whether it worked,
+  but never its output, go to `~/.local/state/zc-care/mcp-audit.jsonl`. An apply also lands
   in `zc-care history` as applied from an agent.
 * *Tools say what they do.* Each tool carries MCP annotations: read-only
   tools say so, `add` edits a file, `remove` only plans, and `apply`
