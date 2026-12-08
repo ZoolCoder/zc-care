@@ -4,6 +4,38 @@ Notable changes, newest first. Versions follow [semver](https://semver.org);
 before 1.0 a minor bump may change the config format, and any that does says so
 here with what to edit.
 
+## Unreleased
+
+toolshell v0.5.0. The MCP server's plan checks, audit log and output
+cleaning now come from toolshell instead of wrappers around it.
+
+### zc-care
+
+- MCP: a `plan_id` is random rather than derived from the plan, and plan
+  files older than a day are removed. The server refuses a plans folder that
+  others can open; zc-care has always made it 0700. A stale plan says "call
+  the plan tool again".
+- MCP: `mcp-audit.jsonl` keeps one line per tool call, naming the tool and
+  its input as JSON, where it held the command line of each run. A call the
+  server refuses, such as one whose input holds a line break or a control
+  character, is now refused and logged too.
+- MCP: a second apply of a plan that is still running says the plan "is
+  being applied already" rather than "already applied or running", and an
+  apply error from a saved plan names its `plan_id`. The `history` resource
+  and tool output come back as zc-care printed them when there is nothing
+  to clean, no longer re-indented.
+- A second Ctrl-C ends `plan`, `apply`, `status`, `list`, `capture`,
+  `doctor`, `export`, `diff`, `undo` and `init -from-mac` at once; the first
+  still stops an apply between actions. The second one is no longer held
+  back while an interrupted apply writes its journal, so pressing it then
+  can leave the actions that ran out of `history` and `undo`.
+- Text from outside zc-care keeps the zero-width joiner and non-joiner,
+  which Persian words and emoji need, and now also drops the other default
+  ignorable characters, which draw nothing.
+- Manifests, saved plans and the other files zc-care replaces are synced to
+  disk before the rename. A path that is a symlink to a missing file is
+  refused instead of being replaced by a regular file.
+
 ## v0.5.0 — 2026-11-25
 
 Keeps the disk from filling: Docker cleanup that reaches Colima, two new disk alerts, and a floor under every removal.
