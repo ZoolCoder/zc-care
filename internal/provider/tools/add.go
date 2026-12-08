@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/zoolcoder/toolshell/fsutil"
 	"github.com/zoolcoder/zc-care/internal/config"
 	"github.com/zoolcoder/zc-care/internal/manifest"
 	"github.com/zoolcoder/zc-care/internal/provider"
@@ -45,7 +46,7 @@ func (p Provider) Add(t config.Target, e provider.Entry) error {
 	if _, ok := declaredTools(data)[name]; ok {
 		return fmt.Errorf("%s already declares %s", t.File, name)
 	}
-	return manifest.WriteFile(t.File, insertTool(data, line), info.Mode().Perm())
+	return fsutil.WriteFile(t.File, insertTool(data, line), info.Mode().Perm())
 }
 
 // declaredTools reads the [tools] table's comments, by tool name.

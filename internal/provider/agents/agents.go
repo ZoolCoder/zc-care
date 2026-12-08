@@ -23,8 +23,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/zoolcoder/toolshell/fsutil"
 	"github.com/zoolcoder/zc-care/internal/config"
-	"github.com/zoolcoder/zc-care/internal/manifest"
 	"github.com/zoolcoder/zc-care/internal/plan"
 	"github.com/zoolcoder/zc-care/internal/provider"
 	"github.com/zoolcoder/zc-care/internal/sh"
@@ -417,7 +417,7 @@ func writeFile(path string, b []byte, private bool) error {
 	if private {
 		mode &^= 0o077
 	}
-	return manifest.WriteFile(path, b, mode)
+	return fsutil.WriteFile(path, b, mode)
 }
 
 // writeFileMode writes path, and its folder if missing, with exactly mode.
@@ -425,7 +425,7 @@ func writeFileMode(path string, b []byte, mode fs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return manifest.WriteFile(path, b, mode)
+	return fsutil.WriteFile(path, b, mode)
 }
 
 // jsonEqual compares two JSON values whatever their key order.

@@ -2,10 +2,10 @@ module github.com/zoolcoder/zc-care
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.26.11
 
 require (
-	github.com/zoolcoder/toolshell v0.4.0
+	github.com/zoolcoder/toolshell v0.5.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 

@@ -1,15 +1,12 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/zoolcoder/zc-care/internal/config"
 	"github.com/zoolcoder/zc-care/internal/provider/packages"
@@ -73,7 +70,7 @@ func runInit(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if *fromMac {
 		var err error
 		runner := installerRunner(stdin, stderr)
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := interruptible()
 		defer stop()
 		if captured, err = packages.New(runner).Capture(ctx, config.Target{}); err != nil {
 			fmt.Fprintln(stderr, "not keeping this Mac's apps:", err)

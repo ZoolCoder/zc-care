@@ -8,11 +8,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 
 	"github.com/zoolcoder/toolshell/doctor"
 	"github.com/zoolcoder/zc-care/internal/config"
@@ -42,7 +40,7 @@ func runDoctor(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return errors.New("-fix prints a plan and asks; it cannot also be -json")
 	}
 	*path = findConfig(*path)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible()
 	defer stop()
 
 	r := doctor.New(version)

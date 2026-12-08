@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zoolcoder/toolshell/mcp"
 	"github.com/zoolcoder/zc-care/internal/plan"
 )
 
@@ -62,6 +62,10 @@ func TestMCPDeletionGoesToAPerson(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "stray.txt")); err != nil {
 		t.Fatal("agent deleted a file")
 	}
+	// The refusal kept the plan: the same id still asks for a person.
+	if _, err = s.Call("apply", map[string]any{"plan_id": reply.ID}); err == nil || !strings.Contains(err.Error(), "Ask the user to run") {
+		t.Fatalf("second apply after a refusal: %v", err)
+	}
 }
 
 func TestMCPRefusesAStalePlanAndAuditsCalls(t *testing.T) {
@@ -78,19 +82,21 @@ func TestMCPRefusesAStalePlanAndAuditsCalls(t *testing.T) {
 		ID string `json:"plan_id"`
 	}
 	_ = json.Unmarshal([]byte(text), &reply)
-	old := time.Now().Add(-2 * planTTL)
-	plan := filepath.Join(state, "plans", reply.ID+".plan")
-	if err := os.Chtimes(plan, old, old); err != nil {
-		t.Fatal(err)
+	old := time.Now().Add(-2 * mcp.DefaultPlanTTL)
+	for _, ext := range []string{".plan", ".flags.json"} {
+		if err := os.Chtimes(filepath.Join(state, "plans", reply.ID+ext), old, old); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := s.Call("apply", map[string]any{"plan_id": reply.ID}); err == nil || !strings.Contains(err.Error(), "call plan again") {
+	if _, err := s.Call("apply", map[string]any{"plan_id": reply.ID}); err == nil || !strings.Contains(err.Error(), "call the plan tool again") {
 		t.Fatalf("stale plan applied: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "a.txt")); !os.IsNotExist(err) {
 		t.Fatal("stale plan changed the machine")
 	}
 	audit, _ := os.ReadFile(filepath.Join(state, "mcp-audit.jsonl"))
-	if lines := strings.Count(string(audit), "\n"); lines != 2 || !strings.Contains(string(audit), `"detail":"apply -via=an agent`) {
+	if lines := strings.Count(string(audit), "\n"); lines != 2 || !strings.Contains(string(audit), `"target":"apply"`) ||
+		!strings.Contains(string(audit), reply.ID) {
 		t.Fatalf("audit log:\n%s", audit)
 	}
 }
@@ -306,6 +312,22 @@ func TestMCPRefusesASavedPlanFromAnotherConfig(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "a.txt")); !os.IsNotExist(err) {
 		t.Fatal("foreign plan changed the machine")
 	}
+	if _, err := os.Stat(flags); err != nil {
+		t.Errorf("a refused foreign plan was spent: %v", err)
+	}
+}
+
+func TestOwnConfigRefusesAnApplyNamingAConfig(t *testing.T) {
+	ran := false
+	run := ownConfig(func([]string, io.Reader, io.Writer, io.Writer) error { ran = true; return nil })
+	for _, args := range [][]string{{"apply", "-config=x", "f"}, {"apply", "--config", "x", "f"}} {
+		if err := run(args, nil, io.Discard, io.Discard); !errors.Is(err, errOtherConfig) || ran {
+			t.Errorf("%q: %v, ran %v", args, err, ran)
+		}
+	}
+	if err := run([]string{"plan", "-config=x"}, nil, io.Discard, io.Discard); err != nil || !ran {
+		t.Errorf("plan -config: %v, ran %v", err, ran)
+	}
 }
 
 func TestMCPRemoveReturnsACommandNotAPlanID(t *testing.T) {
@@ -324,7 +346,7 @@ func TestMCPRemoveReturnsACommandNotAPlanID(t *testing.T) {
 	if err := json.Unmarshal([]byte(text), &reply); err != nil || reply.Appliable || reply.PlanID != "" {
 		t.Fatalf("remove %q: %v", text, err)
 	}
-	if want := name + " remove -target pkgs -config " + shellQuote(cfg) + " brew:htop"; reply.Command != want {
+	if want := name + " remove -target pkgs -config " + mcp.ShellJoin([]string{cfg}) + " brew:htop"; reply.Command != want {
 		t.Fatalf("command %q, want %q", reply.Command, want)
 	}
 	unchanged(t, brewfile)
@@ -364,37 +386,57 @@ func TestMCPConcurrentAppliesOfOnePlanRunOnce(t *testing.T) {
 }
 
 func TestMCPClaimedPlanFailsASecondApply(t *testing.T) {
-	state := t.TempDir()
-	plans := filepath.Join(state, "plans")
-	_ = os.MkdirAll(plans, 0o700)
-	file := filepath.Join(plans, "0123456789abcdef.plan")
-	_ = os.WriteFile(file+".running", []byte("{}"), 0o600)
-	err := runSpent(state, func([]string, io.Reader, io.Writer, io.Writer) error {
-		t.Fatal("ran a claimed plan")
-		return nil
-	}, []string{"apply", file}, nil, io.Discard, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "plan already applied or running") {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	cfg, dir := fixture(t)
+	t.Setenv(envConfig, cfg)
+	s := mcpServer(t.TempDir())
+	id := planID(t, s)
+	if err := os.WriteFile(filepath.Join(s.StateDir, "plans", id+".running"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Call("apply", map[string]any{"plan_id": id}); err == nil || !strings.Contains(err.Error(), "being applied already") {
 		t.Fatalf("second claim: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a.txt")); !os.IsNotExist(err) {
+		t.Fatal("a claimed plan ran")
 	}
 }
 
-func TestMCPApplyRefusedBeforeRunningKeepsThePlan(t *testing.T) {
-	state := t.TempDir()
-	plans := filepath.Join(state, "plans")
-	_ = os.MkdirAll(plans, 0o700)
-	file := filepath.Join(plans, "0123456789abcdef.plan")
-	_ = os.WriteFile(file, []byte("{}"), 0o600)
-	refuse := func([]string, io.Reader, io.Writer, io.Writer) error { return errManualOnly }
-	if err := runSpent(state, refuse, []string{"apply", file}, nil, io.Discard, io.Discard); !errors.Is(err, errManualOnly) {
-		t.Fatalf("err %v", err)
+// An apply refused before it ran anything keeps its plan_id, so the person
+// can still apply it; any other failure may follow applied actions and
+// spends it.
+func TestRefusedBeforeRunning(t *testing.T) {
+	for _, err := range []error{errDrift, errManualOnly, errCancelled, errors.Join(errors.New("x"), errCancelled),
+		errOtherConfig, errors.New("the live state changed since this plan was saved: ...; re-run plan")} {
+		if !refusedBeforeRunning(err) {
+			t.Errorf("%v spends the plan", err)
+		}
 	}
-	if _, err := os.Stat(file); err != nil {
-		t.Fatal("a refusal spent the plan")
+	for _, err := range []error{nil, errors.New("brew failed")} {
+		if refusedBeforeRunning(err) {
+			t.Errorf("%v keeps the plan", err)
+		}
 	}
-	failed := func([]string, io.Reader, io.Writer, io.Writer) error { return errors.New("brew failed") }
-	_ = runSpent(state, failed, []string{"apply", file}, nil, io.Discard, io.Discard)
-	if _, err := os.Stat(file); !os.IsNotExist(err) {
-		t.Fatal("an apply that ran left the plan live")
+}
+
+// A plan whose live state moved is refused and kept: once the world is back
+// as reviewed, the same id applies.
+func TestMCPMovedPlanIsKeptUntilTheWorldMatches(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	cfg, dir := fixture(t)
+	t.Setenv(envConfig, cfg)
+	s := mcpServer(t.TempDir())
+	id := planID(t, s)
+	_ = os.MkdirAll(dir, 0o755)
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("moved\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Call("apply", map[string]any{"plan_id": id}); err == nil || !strings.Contains(err.Error(), "re-run plan") {
+		t.Fatalf("moved plan: %v", err)
+	}
+	_ = os.Remove(filepath.Join(dir, "a.txt"))
+	if text, err := s.Call("apply", map[string]any{"plan_id": id}); err != nil || !strings.Contains(text, "digest: applied 1 CREATE") {
+		t.Fatalf("apply after the world came back %q: %v", text, err)
 	}
 }
 
@@ -407,18 +449,18 @@ func TestMCPShellQuotesTheTerminalCommand(t *testing.T) {
 }
 
 func TestMCPStripsControlCharacters(t *testing.T) {
-	run := sanitized(func(_ []string, _ io.Reader, stdout, _ io.Writer) error {
+	s := mcpServer(t.TempDir())
+	s.Run = func(_ []string, _ io.Reader, stdout, _ io.Writer) error {
 		_, _ = io.WriteString(stdout, `{"actions":[{"detail":"Fast\u001b[2J helper\nline\u007f"}]}`)
 		return errors.New("bad \x1b[31m")
-	})
-	var out bytes.Buffer
-	err := run(nil, nil, &out, io.Discard)
-	if strings.Contains(out.String(), "u001b") || strings.Contains(out.String(), "u007f") {
-		t.Fatalf("control characters survived: %q", out.String())
+	}
+	text, err := s.Call("status", nil)
+	if strings.Contains(text, "u001b") || strings.Contains(text, "u007f") {
+		t.Fatalf("control characters survived: %q", text)
 	}
 	var doc struct{ Actions []struct{ Detail string } }
-	if json.Unmarshal(out.Bytes(), &doc) != nil || doc.Actions[0].Detail != "Fast[2J helper\nline" {
-		t.Fatalf("detail %q", out.String())
+	if json.Unmarshal([]byte(text), &doc) != nil || doc.Actions[0].Detail != "Fast[2J helper\nline" {
+		t.Fatalf("detail %q", text)
 	}
 	if err == nil || strings.Contains(err.Error(), "\x1b") {
 		t.Fatalf("error %q", err)
