@@ -20,7 +20,7 @@ struct ApplicationsView: View {
         return VStack(spacing: 0) {
             CareHeader(title: "Applications", subtitle: "\(Store.counted(care.apps.count, "app")), \(Store.bytes(total)) in all",
                    busy: care.loadingApps, search: filter == .leftovers ? nil : $query,
-                   action: ("Rescan", { care.orphans = nil; care.receipts = nil; Task { await care.loadApps() } }))
+                   action: ("Rescan", { care.orphans = nil; care.receipts = nil; care.appCopies = nil; Task { await care.loadApps() } }))
             filters
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 28)
@@ -351,7 +351,8 @@ private struct AppFiles: View {
     }
 }
 
-/// What removed apps left in the Library, to pick and trash.
+/// What removed apps left in the Library, and apps installed twice, to
+/// pick and trash.
 private struct LeftoverList: View {
     @Bindable var care: Care
     @State private var picked: Set<String> = []
@@ -394,6 +395,9 @@ private struct LeftoverList: View {
                 }
             }
             .padding(.horizontal, 28)
+            CopyList(care: care)
+                .padding(.horizontal, 28)
+                .padding(.top, 18)
             InstallerPackages(care: care)
                 .padding(.horizontal, 28)
                 .padding(.top, 18)
@@ -401,5 +405,77 @@ private struct LeftoverList: View {
             }
         }
         .task(id: care.orphans == nil) { if care.orphans == nil { await care.loadOrphans() } }
+    }
+}
+
+/// Apps installed more than once, each app's copies together with the one
+/// to keep first: the highest version, or on a tie the one running, then
+/// the newest. Only the others can be picked.
+private struct CopyList: View {
+    @Bindable var care: Care
+    @State private var picked: Set<String> = []
+
+    var body: some View {
+        CareSection("Apps Installed More Than Once") {
+            if let groups = care.appCopies {
+                if groups.isEmpty {
+                    Text("Each app is installed once.").foregroundStyle(.secondary).padding(10)
+                }
+                ForEach(groups) { group in
+                    Text(group.id).font(.caption).foregroundStyle(.secondary)
+                        .padding(.leading, 10).padding(.top, 6)
+                    ForEach(group.copies) { copy in row(copy, keep: copy == group.keep) }
+                }
+                if !groups.isEmpty {
+                    let others = groups.flatMap(\.others)
+                    PickBar(store: care.store, ids: others.map(\.id), picked: $picked,
+                            size: others.filter { picked.contains($0.id) }.reduce(0) { $0 + $1.size },
+                            note: "Only the app goes: its settings and data are the kept copy's too.") {
+                        Task { await care.trashCopies(others.filter { picked.contains($0.id) }) }
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Looking for apps installed twice…").foregroundStyle(.secondary)
+                }
+                .padding(10)
+            }
+        }
+        .task(id: care.appCopies == nil) { if care.appCopies == nil { await care.loadAppCopies() } }
+    }
+
+    private func row(_ copy: AppCopy, keep: Bool) -> some View {
+        HStack(spacing: 10) {
+            if keep {
+                Spacer().frame(width: 14)
+            } else {
+                PickBox(id: copy.id, picked: $picked)
+            }
+            CareRow(icon: Image(nsImage: NSWorkspace.shared.icon(forFile: copy.url.path)).resizable().frame(width: 32, height: 32),
+                    title: copy.name, detail: detail(copy), value: Store.bytes(copy.size),
+                    flag: flag(copy, keep: keep), flagColor: keep ? Theme.good : Theme.warning) {
+                Button { NSWorkspace.shared.activateFileViewerSelecting([copy.url]) } label: {
+                    Image(systemName: "magnifyingglass").accessibilityLabel("Show in Finder")
+                }
+                .controlSize(.small)
+                .help("Show in Finder")
+            }
+        }
+        .padding(.leading, 8)
+    }
+
+    private func detail(_ copy: AppCopy) -> String {
+        let folder = (copy.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
+        return ["Version \(copy.version ?? "unknown")", folder, "modified " + relativeDate(copy.modified)].joined(separator: " · ")
+    }
+
+    private func flag(_ copy: AppCopy, keep: Bool) -> String? {
+        switch (keep, copy.running) {
+        case (true, true): "Keep · Running"
+        case (true, false): "Keep"
+        case (false, true): "Running"
+        case (false, false): nil
+        }
     }
 }

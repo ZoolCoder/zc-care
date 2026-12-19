@@ -20,6 +20,9 @@ public struct MaintenanceTask: Sendable, Equatable, Identifiable {
     public var unattended = true
     /// Set over the login environment for each step.
     public var env: [String: String] = [:]
+    /// Before the steps, Launch Services forgets the apps that are gone or
+    /// that builds, caches and the Trash left.
+    public var unregistersJunk = false
 }
 
 public enum Maintenance {
@@ -45,9 +48,10 @@ public enum Maintenance {
                             detail: "Checks the startup disk's file system for damage; nothing is changed. Takes a few minutes.",
                             symbol: "internaldrive.fill", steps: [["/usr/sbin/diskutil", "verifyVolume", "/"]]),
             MaintenanceTask(id: "launchservices", title: "Repair Open With Menus",
-                            detail: "Drops apps that are gone and registers those in /Applications again.",
+                            detail: "Drops apps that are gone or that builds, caches and the Trash left, and registers those in /Applications again. No file is touched.",
                             symbol: "contextualmenu.and.cursorarrow",
-                            steps: [[lsregister, "-gc"], [lsregister, "-r", "/Applications"]], every: 30 * day),
+                            steps: [[lsregister, "-gc"], [lsregister, "-r", "/Applications"]], every: 30 * day,
+                            unregistersJunk: true),
             MaintenanceTask(id: "quicklook", title: "Reset Quick Look",
                             detail: "Clears stale thumbnails and previews, and reloads preview plug-ins.",
                             symbol: "eye.fill", steps: [["/usr/bin/qlmanage", "-r", "cache"], ["/usr/bin/qlmanage", "-r"]]),

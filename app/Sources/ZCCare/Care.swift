@@ -102,6 +102,8 @@ final class Care {
     /// Nil until looked for: what removed apps left in the Library.
     var orphans: [Orphan]?
     var loadingOrphans = false
+    /// Nil until read: apps installed more than once, by bundle id.
+    var appCopies: [AppCopies]?
     /// Nil until read: the installer packages macOS keeps a receipt of.
     var receipts: [PackageReceipt]?
     var loadingReceipts = false
@@ -250,7 +252,8 @@ final class Care {
     }
     var unused: [InstalledApp] { apps.filter { $0.unused() } }
     var intelOnly: [InstalledApp] { apps.filter { $0.intelOnly == true } }
-    var copies: Set<String> { AppCatalog.copies(apps) }
+    /// Copies a level down, as in /Applications/Utilities, count too.
+    var copies: Set<String> { AppCatalog.copies(apps).union(appCopies?.flatMap { $0.copies.map(\.id) } ?? []) }
     var ai: Int64 { aiJunk.reduce(0) { $0 + $1.size } }
     /// AI clutter outside the folders Clean All clears: Claude's and
     /// ChatGPT's caches and logs already count in `junk`.
@@ -1349,8 +1352,12 @@ final class Care {
             if outcome == .failed || outcome == .skipped, let message = store.message, message.failed { problems.append(message.text) }
             if outcome == .declined || outcome == .busy { stopped = true; break }
         }
-        // An app gone, even with files that stayed, changes what counts as left over.
-        if apps.count < before { orphans = nil }
+        // An app gone, even with files that stayed, changes what counts as
+        // left over, and which apps are still installed twice.
+        if apps.count < before {
+            orphans = nil
+            appCopies = nil
+        }
         guard chosen.count > 1 else { return }
         var text = "\(Store.counted(done, "app")) uninstalled"
         if stopped { text += ", the rest left alone" }
@@ -1472,6 +1479,25 @@ final class Care {
             loadingOrphans = false
             await loadOrphans()
         }
+    }
+
+    func loadAppCopies() async {
+        let folders = ["/Applications", NSHomeDirectory() + "/Applications"]
+        let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.standardizedFileURL.path })
+        appCopies = await Task.detached(priority: .utility) { DuplicateApps.find(in: folders, running: running) }.value
+    }
+
+    /// Each picked copy goes the way Uninstall takes it, asking first. Its
+    /// settings and data stay, being the kept copy's too.
+    func trashCopies(_ picked: [AppCopy]) async {
+        let chosen = picked.map { copy -> InstalledApp in
+            if let listed = apps.first(where: { $0.id == copy.id }) { return listed }
+            var app = InstalledApp(name: copy.name, url: copy.url, bundleID: copy.bundleID, source: .other)
+            app.size = copy.size
+            return app
+        }
+        await uninstall(chosen)
+        await loadAppCopies()
     }
 
     func trashOrphans(_ picked: [Orphan]) async {
@@ -1740,6 +1766,10 @@ final class Care {
                 try await ProcessRunner().run("/usr/bin/osascript", ["-e", Maintenance.adminScript(task.steps)], env: [:])
             }
             return failed == Store.cancelled ? Store.stoppedWaiting : failed
+        }
+        if task.unregistersJunk {
+            // Best effort: an entry left over does no harm, and -gc runs either way.
+            _ = try? await LaunchServices.unregisterJunk(home: NSHomeDirectory(), env: store.loginEnv, runner: runner)
         }
         for step in task.steps {
             let failed = await store.failure("\(step[0]) failed") {
