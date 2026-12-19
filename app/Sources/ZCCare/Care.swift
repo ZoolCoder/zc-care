@@ -164,7 +164,7 @@ final class Care {
     var scanningCloud = false
     var space: SpaceScan?
     var scanningSpace = false
-    @ObservationIgnored private var spaceRun: Task<SpaceNode?, Never>?
+    @ObservationIgnored private var spaceRun: Task<SpaceNode??, Never>?
     var apps: [InstalledApp] = []
     /// Ids of Setapp and other-volume apps, read once per scan.
     var externalIDs: Set<String> = []
@@ -2150,6 +2150,9 @@ final class Care {
     private static let savedSpace = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("dev.zoolcoder.zccare/space.json")
 
+    /// The longest a Space Lens scan may take; du was stopped after as long.
+    static let spaceLimit = Duration.seconds(15 * 60)
+
     /// The home folder, three levels down, on this volume only: it takes
     /// minutes, so the last one stays on disk.
     func scanSpace() async {
@@ -2157,12 +2160,16 @@ final class Care {
         scanningSpace = true
         defer { scanningSpace = false }
         let home = NSHomeDirectory()
-        let run = Task { await Walks.run { SpaceLens.measure(home) } }
+        let run = Task { await Walks.run(within: Self.spaceLimit) { SpaceLens.measure(home) } }
         spaceRun = run
         defer { spaceRun = nil }
-        let measured = await run.value
+        let finished = await run.value
         // A cancelled walk saw part of the tree; kept, it would pass for all of it.
         guard !run.isCancelled else { return }
+        guard let measured = finished else {
+            store.message = Store.Message(text: "Space Lens stopped: \(home) took over \(Self.spaceLimit.components.seconds / 60) minutes to measure.", failed: true)
+            return
+        }
         guard let root = measured else {
             store.message = Store.Message(text: "Space Lens could not read \(home).", failed: true)
             return

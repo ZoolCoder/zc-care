@@ -337,3 +337,46 @@ private func project(_ root: URL, marker: String? = ".package-lock.json") throws
     #expect(CloneDedupe.share(scan, roots: [root], now: later).replaced == 2)
     #expect(CloneDedupe.scan(roots: [root], now: later).groups.isEmpty)
 }
+
+@Test func aWalkWithinALimitGivesItsValueWhenItFinishes() async {
+    #expect(await Walks.run(within: .seconds(5)) { 42 } == 42)
+    // Work that finds nothing is not work that was given up on.
+    let found = await Walks.run(within: .seconds(5)) { nil as Int? }
+    #expect(found == .some(nil))
+}
+
+@Test func aWalkWithinALimitStopsWaitingForWorkThatNeverReturns() async {
+    let release = OSAllocatedUnfairLock(initialState: false)
+    let sawCancel = OSAllocatedUnfairLock(initialState: false)
+    // Ignores cancellation, as a listing stuck in the kernel would.
+    let value = await Walks.run(within: .milliseconds(100)) { () -> Int in
+        while !release.withLock({ $0 }) {
+            if Cancellation.requested { sawCancel.withLock { $0 = true } }
+            usleep(1_000)
+        }
+        return 1
+    }
+    #expect(value == nil)
+    let deadline = Date.now.addingTimeInterval(5)
+    while !sawCancel.withLock({ $0 }), Date.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+    #expect(sawCancel.withLock { $0 })
+    release.withLock { $0 = true }
+}
+
+@Test func cancellingAWalkWithinALimitStopsWaitingAndCancelsTheWork() async {
+    let sawCancel = OSAllocatedUnfairLock(initialState: false)
+    let walk = Task {
+        await Walks.run(within: .seconds(30)) { () -> Int in
+            let deadline = Date.now.addingTimeInterval(5)
+            while !Cancellation.requested, Date.now < deadline { usleep(1_000) }
+            sawCancel.withLock { $0 = Cancellation.requested }
+            return 1
+        }
+    }
+    try? await Task.sleep(for: .milliseconds(50))
+    walk.cancel()
+    #expect(await walk.value == nil)
+    let deadline = Date.now.addingTimeInterval(5)
+    while !sawCancel.withLock({ $0 }), Date.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+    #expect(sawCancel.withLock { $0 })
+}

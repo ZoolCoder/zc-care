@@ -80,6 +80,63 @@ public enum Walks {
             cancellation.cancel()
         }
     }
+
+    /// Runs the work on a thread of its own, not the walk threads, and waits
+    /// for it; stops waiting, with nil, once `limit` of awake time has passed
+    /// or the waiting task is cancelled, and cancels the work. Work stuck in
+    /// a call that never returns, such as a listing that a cloud folder's
+    /// provider never answers, keeps only that thread and the ones it made.
+    public static func run<T: Sendable>(within limit: Duration, _ work: @escaping @Sendable () -> T) async -> T? {
+        let cancellation = Cancellation()
+        let answer = FirstAnswer<T>()
+        let thread = Thread {
+            let value = Cancellation.$current.withValue(cancellation) { autoreleasepool { work() } }
+            answer.give(value)
+        }
+        thread.qualityOfService = .utility
+        thread.start()
+        let timer = Task.detached {
+            try? await Task.sleep(for: limit, clock: .suspending)
+            answer.give(nil)
+        }
+        let value = await withTaskCancellationHandler {
+            await withCheckedContinuation { answer.wait($0) }
+        } onCancel: {
+            answer.give(nil)
+        }
+        timer.cancel()
+        if value == nil { cancellation.cancel() }
+        return value
+    }
+}
+
+/// The first value given, handed to the one waiter whether it starts
+/// waiting before or after; later values are dropped.
+private final class FirstAnswer<T: Sendable>: @unchecked Sendable {
+    private struct State {
+        var given: T??
+        var waiter: CheckedContinuation<T?, Never>?
+    }
+
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
+
+    func give(_ value: T?) {
+        let waiter = state.withLockUnchecked { state -> CheckedContinuation<T?, Never>? in
+            guard state.given == nil else { return nil }
+            state.given = .some(value)
+            defer { state.waiter = nil }
+            return state.waiter
+        }
+        waiter?.resume(returning: value)
+    }
+
+    func wait(_ waiter: CheckedContinuation<T?, Never>) {
+        let given = state.withLockUnchecked { state -> T?? in
+            if state.given == nil { state.waiter = waiter }
+            return state.given
+        }
+        if let given { waiter.resume(returning: given) }
+    }
 }
 
 /// Transforms the items on up to `width` threads at once and returns the
