@@ -7,9 +7,23 @@ public struct SpaceNode: Codable, Sendable, Equatable, Identifiable {
     public var children: [SpaceNode]
     /// Something inside could not be read: the folder holds at least its size.
     public var unread: Bool?
+    /// What deleting it frees at least: its files' blocks that no other
+    /// file shares. Nil for scans made before this was measured.
+    public var owned: Int64?
 
     public var id: String { path }
     public var name: String { (path as NSString).lastPathComponent }
+
+    /// What deleting it frees at least, when that is well below its size:
+    /// part of it shares blocks with clones, inside it or elsewhere, such as
+    /// dependencies shared between projects. Says nothing of where the
+    /// clones are, nor whether they still hold the same data.
+    public var freesAtLeast: Int64? {
+        guard let owned, size - owned >= max(Self.sharedNoticeable, size / 10) else { return nil }
+        return owned
+    }
+
+    static let sharedNoticeable: Int64 = 100_000_000
 
     /// The node at `path`, searched from here down.
     public func find(_ path: String) -> SpaceNode? {
@@ -23,6 +37,8 @@ public struct SpaceNode: Codable, Sendable, Equatable, Identifiable {
         guard let gone = find(path), path != self.path else { return self }
         var copy = self
         copy.size -= gone.size
+        // A part from a scan that did not measure it leaves the rest unknown too.
+        copy.owned = owned.flatMap { owned in gone.owned.map { owned - $0 } }
         copy.children = children.compactMap { child in
             child.path == path ? nil : path.hasPrefix(child.path + "/") ? child.removing(path) : child
         }
@@ -103,7 +119,7 @@ public enum SpaceLens {
                 .prefix(keep)
                 .map(node)
             return SpaceNode(path: path, size: size, children: Array(children),
-                             unread: measured.unread.contains(path) ? true : nil)
+                             unread: measured.unread.contains(path) ? true : nil, owned: measured.owned[path])
         }
         return node(root)
     }

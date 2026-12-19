@@ -165,3 +165,43 @@ private func sizes(_ root: URL, width: Int = 4) -> DiskWalk.FolderSizes? {
     let second = first.followed(by: bigger, at: Date(timeIntervalSince1970: 5 * 86400))
     #expect(second.growers() == [Grower(path: "/h/a", grew: 1_000_000_000)])
 }
+
+@Test func folderSizesTellWhatOnlyAFolderHoldsFromClonesKeptElsewhere() throws {
+    let root = try tempDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let original = root.appendingPathComponent("a/original.bin"), clone = root.appendingPathComponent("b/clone.bin")
+    try write(original, bytes: 4_000_000)
+    try FileManager.default.createDirectory(at: clone.deletingLastPathComponent(), withIntermediateDirectories: true)
+    #expect(copyfile(original.path, clone.path, nil, copyfile_flags_t(COPYFILE_CLONE)) == 0)
+    // Rewriting the start of the clone gives it blocks of its own.
+    let handle = try FileHandle(forWritingTo: clone)
+    try handle.write(contentsOf: Data(repeating: 7, count: 1_000_000))
+    try handle.close()
+
+    let measured = try #require(sizes(root))
+    let path = { (rest: String) in root.path + rest }
+    #expect(measured.sizes[path("/b")] == allocated(clone))
+    let owned = try #require(measured.owned[path("/b")])
+    #expect(owned >= 1_000_000 && owned < 2_000_000)
+    #expect(measured.owned[path("/a")] ?? 0 < 2_000_000)
+    #expect(measured.owned[root.path] == (measured.owned[path("/a")] ?? 0) + owned)
+    // A plain file shares nothing.
+    try write(root.appendingPathComponent("c/plain.bin"), bytes: 500_000)
+    let again = try #require(sizes(root))
+    #expect(again.owned[path("/c")] == again.sizes[path("/c")])
+}
+
+@Test func aFolderOfClonesSaysWhatDeletingItFreesAndRemovingItTakesThatOff() {
+    let big: Int64 = 2_000_000_000
+    let clones = SpaceNode(path: "/h/apps", size: big, children: [], owned: 50_000_000)
+    let own = SpaceNode(path: "/h/own", size: big, children: [], owned: big - 1_000_000)
+    let home = SpaceNode(path: "/h", size: 2 * big, children: [clones, own], owned: big + 49_000_000)
+    #expect(clones.freesAtLeast == 50_000_000)
+    #expect(own.freesAtLeast == nil)
+    #expect(SpaceNode(path: "/h/old", size: big, children: []).freesAtLeast == nil)
+    let left = home.removing("/h/apps")
+    #expect(left.size == big)
+    #expect(left.owned == big - 1_000_000)
+    let older = SpaceNode(path: "/h/older", size: big, children: [])
+    #expect(SpaceNode(path: "/h", size: 2 * big, children: [older, own], owned: big).removing("/h/older").owned == nil)
+}

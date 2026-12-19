@@ -141,6 +141,9 @@ public enum DiskWalk {
         /// A volume is mounted on this folder.
         var mountPoint: Bool
         var allocated: Int64
+        /// The bytes of `allocated` no other file shares, as clones do:
+        /// all of it where the volume does not say.
+        var owned: Int64
         var modified: timespec
         var accessed: timespec
     }
@@ -175,8 +178,9 @@ public enum DiskWalk {
             | attrgroup_t(ATTR_CMN_FILEID)
         attrs.dirattr = attrgroup_t(ATTR_DIR_MOUNTSTATUS)
         attrs.fileattr = attrgroup_t(ATTR_FILE_LINKCOUNT) | attrgroup_t(ATTR_FILE_ALLOCSIZE)
+        attrs.forkattr = attrgroup_t(ATTR_CMNEXT_PRIVATESIZE)
         while true {
-            let count = getattrlistbulk(fd, &attrs, batch.bytes, Batch.size, 0)
+            let count = getattrlistbulk(fd, &attrs, batch.bytes, Batch.size, UInt64(FSOPT_ATTR_CMN_EXTENDED))
             if count == 0 { return true }
             guard count > 0 else { return false }
             var entry = UnsafeRawPointer(batch.bytes)
@@ -239,10 +243,16 @@ public enum DiskWalk {
         var allocated: Int64 = 0
         if hasFile(ATTR_FILE_ALLOCSIZE) {
             allocated = field.loadUnaligned(as: off_t.self)
+            field += MemoryLayout<off_t>.size
+        }
+        // The extended common attributes come last, in the fork group.
+        var owned = allocated
+        if returned.forkattr & attrgroup_t(ATTR_CMNEXT_PRIVATESIZE) != 0 {
+            owned = min(max(field.loadUnaligned(as: off_t.self), 0), allocated)
         }
         guard let name, let type else { return nil }
         return Listed(name: name, kind: kind(type), inode: inode, links: links, mountPoint: mountPoint, allocated: allocated,
-                      modified: modified, accessed: accessed)
+                      owned: owned, modified: modified, accessed: accessed)
     }
 
     static func kind(_ type: UInt32) -> Kind {
@@ -266,6 +276,10 @@ extension DiskWalk {
     /// everything below it.
     public struct FolderSizes: Sendable, Equatable {
         public var sizes: [String: Int64]
+        /// What deleting each folder frees at least: its files' blocks that
+        /// no file shares. Clones of each other inside the folder count
+        /// nothing here, though deleting the folder frees them too.
+        public var owned: [String: Int64] = [:]
         /// Folders holding something that could not be read, and every
         /// folder above them: their sizes are at least what they show.
         public var unread: Set<String>
@@ -302,19 +316,30 @@ extension DiskWalk {
     /// each folder holding all below it.
     private static func merged(_ tallies: [Tally], root: String) -> FolderSizes {
         var own: [String: Int64] = [:]
+        var ownUnshared: [String: Int64] = [:]
         var unreadHere: Set<String> = []
         var links: [UInt64: Linked] = [:]
         for tally in tallies {
             own.merge(tally.sizes, uniquingKeysWith: +)
+            ownUnshared.merge(tally.owned, uniquingKeysWith: +)
             unreadHere.formUnion(tally.unread)
             links.merge(tally.links) { $0.folder <= $1.folder ? $0 : $1 }
         }
-        for linked in links.values { own[linked.folder, default: 0] += linked.bytes }
+        for linked in links.values {
+            own[linked.folder, default: 0] += linked.bytes
+            ownUnshared[linked.folder, default: 0] += linked.owned
+        }
+        return FolderSizes(sizes: rolledUp(own, root: root), owned: rolledUp(ownUnshared, root: root),
+                           unread: Set(unreadHere.flatMap { lineage($0, root: root) }))
+    }
+
+    /// Each folder's bytes plus those of every folder below it.
+    private static func rolledUp(_ own: [String: Int64], root: String) -> [String: Int64] {
         var sizes: [String: Int64] = [:]
         for (path, bytes) in own {
             for folder in lineage(path, root: root) { sizes[folder, default: 0] += bytes }
         }
-        return FolderSizes(sizes: sizes, unread: Set(unreadHere.flatMap { lineage($0, root: root) }))
+        return sizes
     }
 
     /// The folder and those above it, up to the root.
@@ -340,6 +365,7 @@ extension DiskWalk {
     private struct Linked {
         var folder: String
         var bytes: Int64
+        var owned: Int64
     }
 
     /// The folders still to read, shared by the threads. A thread finds the
@@ -392,6 +418,7 @@ extension DiskWalk {
         let depth: Int
         let skipped: [String]
         var sizes: [String: Int64] = [:]
+        var owned: [String: Int64] = [:]
         var unread: Set<String> = []
         var links: [UInt64: Linked] = [:]
 
@@ -418,41 +445,45 @@ extension DiskWalk {
                 return
             }
             defer { close(fd) }
-            var bytes: Int64 = 0
+            var bytes: Int64 = 0, unshared: Int64 = 0
             let whole = DiskWalk.list(fd, into: batch) { entry in
                 guard let entry else {
                     unread.insert(job.shown)
                     return true
                 }
-                bytes += take(entry, in: job, into: &found)
+                if take(entry, in: job, into: &found) {
+                    bytes += entry.allocated
+                    unshared += entry.owned
+                }
                 return true
             }
             if !whole { unread.insert(job.shown) }
             sizes[job.shown, default: 0] += bytes
+            owned[job.shown, default: 0] += unshared
         }
 
-        /// The bytes the entry adds to its folder now: none for a folder,
-        /// which is read on its own, nor for a file with more than one name,
-        /// counted once all are known.
-        private mutating func take(_ entry: Listed, in job: Job, into found: inout [Job]) -> Int64 {
+        /// Whether the entry's bytes count toward its folder now: not for a
+        /// folder, which is read on its own, nor for a file with more than
+        /// one name, counted once all are known.
+        private mutating func take(_ entry: Listed, in job: Job, into found: inout [Job]) -> Bool {
             if entry.kind == .folder {
-                guard !entry.mountPoint else { return 0 }
+                guard !entry.mountPoint else { return false }
                 let name = String(cString: entry.name)
-                guard !skipped.contains(where: { name.hasSuffix($0) }) else { return 0 }
+                guard !skipped.contains(where: { name.hasSuffix($0) }) else { return false }
                 guard let inode = entry.inode else {
                     unread.insert(job.shown)
-                    return 0
+                    return false
                 }
                 let path = job.path + "/" + name
                 let depth = job.depth + 1
                 found.append(Job(path: path, inode: inode, depth: depth, shown: depth <= self.depth ? path : job.shown))
-                return 0
+                return false
             }
-            guard entry.links > 1, let inode = entry.inode else { return entry.allocated }
+            guard entry.links > 1, let inode = entry.inode else { return true }
             if links[inode].map({ job.shown < $0.folder }) ?? true {
-                links[inode] = Linked(folder: job.shown, bytes: entry.allocated)
+                links[inode] = Linked(folder: job.shown, bytes: entry.allocated, owned: entry.owned)
             }
-            return 0
+            return false
         }
     }
 }

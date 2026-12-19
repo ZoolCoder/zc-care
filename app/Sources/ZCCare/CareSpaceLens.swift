@@ -40,6 +40,9 @@ struct SpaceLensView: View {
                             VStack(spacing: 4) {
                                 Text((hover ?? node).name).font(.headline).lineLimit(1)
                                 Text(Store.bytes((hover ?? node).size)).font(.title2.weight(.bold))
+                                if let frees = (hover ?? node).freesAtLeast {
+                                    Text("frees \(Store.bytes(frees))+").font(.caption).foregroundStyle(.secondary)
+                                }
                                 if node.path != root.path {
                                     Button("Back") { focus = (node.path as NSString).deletingLastPathComponent }
                                         .controlSize(.small)
@@ -65,6 +68,11 @@ struct SpaceLensView: View {
                                         Text("+" + Store.bytes(grew)).font(.caption).foregroundStyle(Theme.warning)
                                     }
                                     Spacer()
+                                    if let frees = child.freesAtLeast {
+                                        Text("frees \(Store.bytes(frees))+").font(.caption).foregroundStyle(.tertiary)
+                                            .help("Part of it shares disk blocks with clones, inside it or elsewhere: "
+                                                + "deleting it frees at least \(Store.bytes(frees)). A clone is not a backup.")
+                                    }
                                     Text(Store.bytes(child.size)).monospacedDigit().foregroundStyle(.secondary)
                                     // Only folders measured further down open.
                                     Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
