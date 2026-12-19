@@ -56,6 +56,21 @@ private func write(_ url: URL, _ data: Data) throws {
     #expect(bins.map(\.name) == ["Macintosh HD", "Backup"])
     #expect(bins[0].size >= 8192)
     #expect(bins[1].size >= 4096)
+    // A volume with no bin of this user's is read in full: there is nothing in it.
+    #expect(TrashBins.read(home: home.path, volumes: [volume, missing]).complete)
+}
+
+@Test func aTrashBinThatCannotBeListedLeavesTheReadIncomplete() throws {
+    let home = try tempDir()
+    let bin = home.appendingPathComponent(".Trash")
+    try write(bin.appendingPathComponent("a.bin"), Data(repeating: 1, count: 4096))
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: bin.path)
+    defer {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+        try? FileManager.default.removeItem(at: home)
+    }
+    let read = TrashBins.read(home: home.path, volumes: [])
+    #expect(read.bins.isEmpty && !read.complete)
 }
 
 @Test func iosBackupsStayOutOfCleanAll() {

@@ -92,11 +92,13 @@ public struct Junk: Sendable, Equatable, Identifiable {
     /// good, and says what would not go: some caches belong to the system. Each entry is measured
     /// once, just before it goes, rather than the whole folder before and after.
     @discardableResult
-    public func clear(keeping extra: Set<String> = [], only: Set<String>? = nil, permanently: Bool = false) -> Cleared {
+    public func clear(keeping extra: Set<String> = [], only: Set<String>? = nil, permanently: Bool = false,
+                      measure: (URL) -> Int64 = DiskUsage.allocated,
+                      remove: ([URL], Bool) -> Removal = Removal.remove) -> Cleared {
         let picked = entries(keeping: extra).filter { only?.contains($0.lastPathComponent) ?? true }
-        let measured = picked.map { ($0, DiskUsage.allocated($0)) }
-        let removal = Removal.remove(picked, permanently: permanently)
-        return Cleared(measured: measured, removal: removal, permanently: permanently, remeasure: DiskUsage.allocated)
+        let measured = picked.map { ($0, measure($0)) }
+        let removal = remove(picked, permanently)
+        return Cleared(measured: measured, removal: removal, permanently: permanently, remeasure: measure)
     }
 
     /// The entries running commands point into: an MCP server npx started

@@ -77,12 +77,30 @@ public struct TrashBin: Sendable, Equatable, Identifiable {
 /// empties them all together; this only says how big they are.
 public enum TrashBins {
     public static func find(home: String, volumes: [URL], uid: uid_t = getuid()) -> [TrashBin] {
-        bins(home: home, volumes: volumes, uid: uid).compactMap { bin in
-            guard let entries = try? FileManager.default.contentsOfDirectory(at: bin.url, includingPropertiesForKeys: nil) else { return nil }
+        read(home: home, volumes: volumes, uid: uid).bins
+    }
+
+    /// The bins, and whether each was read in full. A volume without a
+    /// bin of this user's has nothing in its Trash; one that is there but
+    /// could not be listed, or a walk inside that stopped, leaves the sizes
+    /// short.
+    public static func read(home: String, volumes: [URL], uid: uid_t = getuid()) -> (bins: [TrashBin], complete: Bool) {
+        var complete = true
+        let bins = bins(home: home, volumes: volumes, uid: uid).compactMap { bin -> TrashBin? in
+            guard let entries = try? FileManager.default.contentsOfDirectory(at: bin.url, includingPropertiesForKeys: nil) else {
+                var info = stat()
+                if lstat(bin.url.path, &info) == 0 || errno != ENOENT { complete = false }
+                return nil
+            }
             var bin = bin
-            bin.size = entries.reduce(0) { $0 + DiskUsage.allocated($1) }
+            for entry in entries {
+                let walk = DiskWalk.measure(entry.path)
+                bin.size += walk.allocated
+                complete = complete && walk.complete
+            }
             return bin
         }
+        return (bins, complete)
     }
 
     /// The modified time of each bin's folder, which putting something in

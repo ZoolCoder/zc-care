@@ -349,6 +349,12 @@ final class Store {
         return dirs.map { $0 + "/" + name }.first(where: FileManager.default.isExecutableFile)
     }
 
+    /// git, run only through Git's sandbox; nil when there is none.
+    func git(timeout: TimeInterval) async -> Git? {
+        guard let program = await Git.locate(onPath: program("git") ?? "/usr/bin/git", runner: ProcessRunner(timeout: 10)) else { return nil }
+        return Git(program: program, home: NSHomeDirectory(), runner: ProcessRunner(timeout: timeout))
+    }
+
     // MARK: Refresh
 
     func start() async {

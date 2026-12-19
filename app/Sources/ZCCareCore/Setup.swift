@@ -100,30 +100,28 @@ public struct DevIdentity: Sendable, Equatable {
 
     /// Reads what is set up. git is read only once the command line tools
     /// are in: without them /usr/bin/git asks to install them.
-    public static func read(runner: any Runner = ProcessRunner(timeout: 20), env: [String: String], home: String,
+    public static func read(runner: any Runner = ProcessRunner(timeout: 20), env: [String: String], home: String, git: Git?,
                             exists: (String) -> Bool = FileManager.default.fileExists) async -> DevIdentity {
         var id = DevIdentity()
         id.tools = (try? await runner.run("/usr/bin/xcode-select", ["-p"], env: env))?.status == 0
         let pub = home + "/.ssh/" + keyName + ".pub"
         if exists(pub) { id.key = pub }
         guard id.tools else { return id }
-        func git(_ key: String) async -> String {
-            let r = try? await runner.run("/usr/bin/git", ["config", "--global", key], env: env)
-            return r?.status == 0 ? r!.output.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        func setting(_ key: String) async -> String {
+            await git?.output(["config", "--global", key])?.output.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         }
-        id.name = await git("user.name")
-        id.email = await git("user.email")
-        let format = await git("gpg.format"), signingKey = await git("user.signingkey")
+        id.name = await setting("user.name")
+        id.email = await setting("user.email")
+        let format = await setting("gpg.format"), signingKey = await setting("user.signingkey")
         id.signing = format == "ssh" && !signingKey.isEmpty
         id.github = (try? await runner.run("/usr/bin/env", ["gh", "auth", "status"], env: env))?.status == 0
         return id
     }
 
     /// Sets git's name and email for every repository.
-    public static func setGit(name: String, email: String, runner: any Runner = ProcessRunner(timeout: 20),
-                              env: [String: String]) async throws {
+    public static func setGit(name: String, email: String, git: Git) async throws {
         for (key, value) in [("user.name", name), ("user.email", email)] {
-            let r = try await runner.run("/usr/bin/git", ["config", "--global", key, value], env: env)
+            let r = try await git.run(["config", "--global", key, value], writing: Git.globalConfigFiles(home: git.home))
             if r.status != 0 { throw CLIError(message: lastLine(r.stderr) ?? "git config exited \(r.status)") }
         }
     }

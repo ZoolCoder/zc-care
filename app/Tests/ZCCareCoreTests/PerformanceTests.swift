@@ -263,11 +263,32 @@ private func project(_ root: URL, marker: String? = ".package-lock.json") throws
     try write(root.appendingPathComponent("kept/y.bin"), bytes: 10_000)
     let spot = Junk(id: "t", title: "T", detail: "", path: root.path, keep: ["kept"])
     let before = spot.size()
+    let bin = root.deletingLastPathComponent().appendingPathComponent(root.lastPathComponent + "-trash")
+    try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: bin) }
 
-    let cleared = spot.clear(permanently: true)
+    // To a stand-in for the Trash, so the run leaves the user's alone.
+    var measured: [String] = []
+    let cleared = spot.clear(permanently: false, measure: { url in
+        measured.append(url.lastPathComponent)
+        return DiskUsage.allocated(url)
+    }) { urls, permanently in
+        #expect(!permanently)
+        var removal = Removal()
+        removal.trashed = urls.compactMap { url in
+            let binned = bin.appendingPathComponent(url.lastPathComponent)
+            return (try? FileManager.default.moveItem(at: url, to: binned)).map { Trashed(original: url, inTrash: binned, identity: nil) }
+        }
+        return removal
+    }
+    #expect(measured.sorted() == ["a", "b.bin"])
     #expect(cleared.freed == before)
     #expect(cleared.left == 0)
     #expect(spot.size() == 0)
+
+    try write(root.appendingPathComponent("c.bin"), bytes: 10_000)
+    let gone = spot.clear(permanently: true)
+    #expect(gone.freed > 0 && spot.size() == 0)
 }
 
 // MARK: Shared copies

@@ -102,7 +102,9 @@ public enum CloneDedupe {
         return CloneScan(groups: groups.sorted { $0.saving > $1.saving }, leftovers: leftovers)
     }
 
-    /// How many folders are read, or same-size sets hashed, at once.
+    /// How many folders are read, or same-size sets hashed, at once. The
+    /// threads are parallelMap's own, outside the walk threads' limit: this
+    /// runs from its own button, not alongside the Care scan's walks.
     static let workers = 6
 
     /// The groups of identical files among files of one size on one volume.

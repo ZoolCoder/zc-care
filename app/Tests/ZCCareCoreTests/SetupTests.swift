@@ -7,8 +7,9 @@ struct ScriptRunner: Runner {
     var outputs: [String: CommandResult]
 
     func run(_ executable: String, _ args: [String], env: [String: String]) async throws -> CommandResult {
-        let name = (executable as NSString).lastPathComponent
-        return outputs[([name] + args).joined(separator: " ")] ?? CommandResult(status: 1)
+        let words = executable == Git.sandbox ? ["git"] + gitArguments(executable, args)
+            : [(executable as NSString).lastPathComponent] + args
+        return outputs[words.joined(separator: " ")] ?? CommandResult(status: 1)
     }
 }
 
@@ -47,19 +48,21 @@ struct ScriptRunner: Runner {
 }
 
 @Test func devIdentityReadsGitOnlyOnceTheToolsAreIn() async {
-    let none = await DevIdentity.read(runner: ScriptRunner(outputs: [
-        "git config --global user.name": ok("Ada\n"),
-    ]), env: [:], home: "/h", exists: { _ in false })
+    let bare = ScriptRunner(outputs: ["git config --global user.name": ok("Ada\n")])
+    let none = await DevIdentity.read(runner: bare, env: [:], home: "/h", git: Git(program: "/git", home: "/h", runner: bare),
+                                      exists: { _ in false })
     #expect(!none.tools && none.name.isEmpty && none.key == nil)
 
-    let all = await DevIdentity.read(runner: ScriptRunner(outputs: [
+    let set = ScriptRunner(outputs: [
         "xcode-select -p": ok("/Library/Developer/CommandLineTools\n"),
         "git config --global user.name": ok("Ada Lovelace\n"),
         "git config --global user.email": ok("ada@example.com\n"),
         "git config --global gpg.format": ok("ssh\n"),
         "git config --global user.signingkey": ok("/h/.ssh/id_ed25519.pub\n"),
         "env gh auth status": ok(""),
-    ]), env: [:], home: "/h", exists: { $0 == "/h/.ssh/id_ed25519.pub" })
+    ])
+    let all = await DevIdentity.read(runner: set, env: [:], home: "/h", git: Git(program: "/git", home: "/h", runner: set),
+                                     exists: { $0 == "/h/.ssh/id_ed25519.pub" })
     #expect(all.complete && all.name == "Ada Lovelace" && all.key == "/h/.ssh/id_ed25519.pub")
 }
 

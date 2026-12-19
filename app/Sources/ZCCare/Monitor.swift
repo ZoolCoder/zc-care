@@ -321,7 +321,8 @@ final class Monitor {
     }
 
     /// What the Trash bins hold, walked again only once one of their folders
-    /// changed since the last walk.
+    /// changed since the last walk. A walk cancelled or cut short is not
+    /// kept: its size would stand until the Trash next changed.
     private func trashSize() async -> Int64 {
         let home = NSHomeDirectory()
         let (volumes, stamps) = await Task.detached(priority: .utility) {
@@ -329,8 +330,9 @@ final class Monitor {
             return (volumes, TrashBins.stamps(home: home, volumes: volumes))
         }.value
         if let last = trashRead, last.stamps == stamps { return last.size }
-        let size = await Walks.run { TrashBins.find(home: home, volumes: volumes).reduce(0) { $0 + $1.size } }
-        trashRead = (stamps, size)
+        let read = await Walks.run { TrashBins.read(home: home, volumes: volumes) }
+        let size = read.bins.reduce(0) { $0 + $1.size }
+        if read.complete, !Task.isCancelled { trashRead = (stamps, size) }
         return size
     }
 }

@@ -85,12 +85,34 @@ public enum DuplicateApps {
     }
 
     /// The highest version first; on a tie the one running, then the one
-    /// changed last. Versions compare part by part, so 5.10 is above 5.9.
+    /// changed last.
     static func keepsBefore(_ a: AppCopy, _ b: AppCopy) -> Bool {
-        let order = (a.version ?? "").compare(b.version ?? "", options: .numeric)
+        let order = compareVersions(a.version ?? "", b.version ?? "")
         if order != .orderedSame { return order == .orderedDescending }
         if a.running != b.running { return a.running }
         if a.modified != b.modified { return (a.modified ?? .distantPast) > (b.modified ?? .distantPast) }
         return a.id < b.id
+    }
+
+    /// Part by part, so 5.10 is above 5.9; a pre-release such as 2.0-beta,
+    /// 2.0b1 or 2.0rc1 is below the 2.0 it leads to.
+    static func compareVersions(_ a: String, _ b: String) -> ComparisonResult {
+        let (releaseA, tagA) = split(a), (releaseB, tagB) = split(b)
+        let release = releaseA.compare(releaseB, options: .numeric)
+        guard release == .orderedSame else { return release }
+        let preA = isPreRelease(tagA), preB = isPreRelease(tagB)
+        if preA != preB { return preA ? .orderedAscending : .orderedDescending }
+        return tagA.compare(tagB, options: .numeric)
+    }
+
+    /// The numbers and dots a version starts with, and the rest.
+    private static func split(_ version: String) -> (String, String) {
+        let release = version.prefix { $0.isNumber || $0 == "." }
+        return (String(release), String(version.dropFirst(release.count)))
+    }
+
+    private static func isPreRelease(_ tag: String) -> Bool {
+        let word = tag.lowercased().drop { "-._ ".contains($0) }
+        return word.range(of: #"^(alpha|beta|preview|pre|rc|dev|a|b)(\d|\.|\s|$)"#, options: .regularExpression) != nil
     }
 }

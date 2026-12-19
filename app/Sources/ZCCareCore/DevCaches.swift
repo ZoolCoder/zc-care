@@ -26,11 +26,12 @@ public enum DevCaches {
         .sorted { $0.path < $1.path }
     }
 
-    /// Whether nothing in the folder ran or changed since `cutoff`, and it
-    /// was put there before. Reading a file leaves its access date alone on
-    /// macOS, but running one moves it, which is what a toolchain or browser
-    /// does. A folder's own dates say nothing: walking it, as this does,
-    /// moves its access date. False when the walk cannot finish.
+    /// Whether nothing in the folder was read, ran or changed since
+    /// `cutoff`, and it was put there before. Running a toolchain or browser
+    /// moves its files' access dates; any other read, such as a backup or a
+    /// search, moves them too, which only puts the pruning off. A folder's
+    /// own dates say nothing: walking it, as this does, moves its access
+    /// date. False when the walk cannot finish.
     static func idle(_ folder: URL, since cutoff: Date) -> Bool {
         guard let made = try? folder.resourceValues(forKeys: [.creationDateKey]).creationDate, made < cutoff else { return false }
         return DiskWalk.walk(folder.path) { entry in
@@ -69,25 +70,75 @@ public enum DevCaches {
     /// read-only. Links are left as they are and never followed. False when
     /// the folder is not a real one of this user, or an entry inside could
     /// not be changed.
+    ///
+    /// It runs weekly with nobody watching, in folders other programs can
+    /// write: each folder is opened by name from the one above it, refusing
+    /// a link, and each mode is changed through the open folder, so a folder
+    /// swapped for a link midway leads nowhere.
     public static func makeWritable(_ folder: URL) -> Bool {
-        guard OwnFolder.check(folder.path), addWrite(folder.path) else { return false }
-        var failed = false
-        guard let walk = FileManager.default.enumerator(atPath: folder.path) else { return false }
-        // The pool goes round each step, not the loop: the enumerator's
-        // names would otherwise pile up for the whole walk.
-        while let relative = autoreleasepool(invoking: { walk.nextObject() as? String }) {
-            if !addWrite(folder.path + "/" + relative) { failed = true }
-        }
-        return !failed
+        var checked = stat()
+        guard lstat(folder.path, &checked) == 0, isOwn(checked, S_IFDIR) else { return false }
+        let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var opened = stat()
+        guard fstat(fd, &opened) == 0, opened.st_dev == checked.st_dev, opened.st_ino == checked.st_ino,
+              addWrite(fd, opened) else { return false }
+        return openUp(fd, device: opened.st_dev)
     }
 
-    private static func addWrite(_ path: String) -> Bool {
-        var info = stat()
-        guard lstat(path, &info) == 0 else { return false }
-        let type = info.st_mode & S_IFMT
-        guard type == S_IFDIR || type == S_IFREG, info.st_uid == getuid() else { return type == S_IFLNK }
-        guard info.st_mode & S_IWUSR == 0 else { return true }
-        return fchmodat(AT_FDCWD, path, (info.st_mode & 0o7777) | S_IWUSR, AT_SYMLINK_NOFOLLOW) == 0
+    /// Adds write access to everything in the open folder, folders first.
+    private static func openUp(_ folder: Int32, device: dev_t) -> Bool {
+        guard let names = names(in: folder) else { return false }
+        var ok = true
+        for name in names {
+            if Cancellation.requested { return false }
+            var info = stat()
+            guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { ok = false; continue }
+            switch info.st_mode & S_IFMT {
+            case S_IFLNK:
+                continue
+            case S_IFREG where isOwn(info, S_IFREG):
+                if info.st_mode & S_IWUSR == 0, fchmodat(folder, name, (info.st_mode & 0o7777) | S_IWUSR, AT_SYMLINK_NOFOLLOW) != 0 {
+                    ok = false
+                }
+            case S_IFDIR where isOwn(info, S_IFDIR) && info.st_dev == device:
+                let child = openat(folder, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                guard child >= 0 else { ok = false; continue }
+                defer { close(child) }
+                var opened = stat()
+                guard fstat(child, &opened) == 0, opened.st_dev == info.st_dev, opened.st_ino == info.st_ino,
+                      addWrite(child, opened), openUp(child, device: device) else { ok = false; continue }
+            default:
+                ok = false
+            }
+        }
+        return ok
+    }
+
+    /// The names in the open folder, read through a copy of its descriptor;
+    /// nil when it cannot be read.
+    private static func names(in folder: Int32) -> [String]? {
+        let copy = dup(folder)
+        guard copy >= 0, let dir = fdopendir(copy) else {
+            if copy >= 0 { close(copy) }
+            return nil
+        }
+        defer { closedir(dir) }
+        var names: [String] = []
+        while let entry = readdir(dir) {
+            let name = withUnsafeBytes(of: entry.pointee.d_name) { String(decoding: $0.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self) }
+            if name != "." && name != ".." { names.append(name) }
+        }
+        return names
+    }
+
+    private static func isOwn(_ info: stat, _ type: mode_t) -> Bool {
+        info.st_mode & S_IFMT == type && info.st_uid == getuid()
+    }
+
+    private static func addWrite(_ fd: Int32, _ info: stat) -> Bool {
+        info.st_mode & S_IWUSR != 0 || fchmod(fd, (info.st_mode & 0o7777) | S_IWUSR) == 0
     }
 }
 
@@ -131,14 +182,10 @@ public enum GoToolchains {
         let at = modCache + "/cache/download/golang.org/toolchain/@v"
         let names = (try? FileManager.default.contentsOfDirectory(atPath: at)) ?? []
         let stems = folders.map { String($0.lastPathComponent.dropFirst(prefix.count)) + "." }
-        return names.filter { name in stems.contains { name.hasPrefix($0) } && ownFile(at + "/" + name) }
+        return names.filter { name in stems.contains { name.hasPrefix($0) } && OwnFile.check(at + "/" + name) }
             .sorted().map { URL(fileURLWithPath: at + "/" + $0) }
     }
 
-    private static func ownFile(_ path: String) -> Bool {
-        var info = stat()
-        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG && info.st_uid == getuid()
-    }
 }
 
 /// The browsers test tools download for each of their releases and keep

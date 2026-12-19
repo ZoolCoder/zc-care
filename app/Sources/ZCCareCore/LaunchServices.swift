@@ -84,7 +84,7 @@ public enum LaunchServices {
         var seen = Set<String>()
         return records.filter { record in
             let path = record.path
-            guard path.hasPrefix("/"), !path.hasPrefix("/System/") else { return false }
+            guard path.hasPrefix("/"), !path.hasPrefix("/System/"), isPlain(path) else { return false }
             if isMissing(path) { return true }
             if record.identifier.map(Leftovers.isApple) == true { return false }
             return isBuildOutput(path) || isCache(path, home: home) || Leftovers.inTrash(path)
@@ -94,17 +94,33 @@ public enum LaunchServices {
         .filter { seen.insert($0).inserted }
     }
 
+    /// A path the dump may have run together from two lines, or that steps
+    /// back up, does not name what it seems to: it stays registered.
+    static func isPlain(_ path: String) -> Bool {
+        !path.contains("\n") && !path.contains("\r") && !path.split(separator: "/").contains { $0 == ".." || $0 == "." }
+    }
+
     /// Only when the disk says so: a folder privacy settings close, as the
-    /// Desktop's can be, does not make what is in it gone.
+    /// Desktop's can be, does not make what is in it gone, and nor does a
+    /// disk that is not plugged in, which may come back.
     static func isMissing(_ path: String) -> Bool {
         var info = stat()
-        return lstat(path, &info) != 0 && errno == ENOENT
+        guard lstat(path, &info) != 0, errno == ENOENT else { return false }
+        let parts = path.split(separator: "/")
+        guard parts.count > 2, parts[0] == "Volumes" else { return true }
+        return lstat("/Volumes/" + parts[1], &info) == 0
     }
 
     /// What Xcode, Flutter and other builds put out, and folders Spotlight
-    /// is told to skip.
+    /// is told to skip. A build or DerivedData folder counts inside a
+    /// project, not right in an Applications folder, where it holds apps
+    /// the user installed.
     static func isBuildOutput(_ path: String) -> Bool {
-        path.split(separator: "/").contains { $0 == "build" || $0 == "DerivedData" || $0.hasSuffix(".noindex") }
+        let parts = path.split(separator: "/")
+        return parts.indices.contains { i in
+            parts[i].hasSuffix(".noindex")
+                || (parts[i] == "build" || parts[i] == "DerivedData") && i > 0 && parts[i - 1] != "Applications"
+        }
     }
 
     /// Caches hold test browsers and Sparkle's updater copies.

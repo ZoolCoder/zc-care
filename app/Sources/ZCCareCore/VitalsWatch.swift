@@ -3,9 +3,10 @@ import Foundation
 /// Where the vitals alerts fire, as Settings sets them.
 public struct VitalLimits: Codable, Sendable, Equatable {
     /// Free space warns under this many GB or this share of the disk,
-    /// whichever is more.
+    /// whichever is more. A tenth of a 1 TB disk is 100 GB, plenty to work
+    /// with, so the share is small unless Settings raises it.
     public var diskFreeGB = 30
-    public var diskFreePercent = 10
+    public var diskFreePercent = 5
     public var memoryPressure = 80
     public var cpuTemp = 95
     public var batteryCapacity = 80
@@ -23,7 +24,8 @@ public struct VitalLimits: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         diskFreeGB = try c.decodeIfPresent(Int.self, forKey: .diskFreeGB) ?? diskFreeGB
-        diskFreePercent = try c.decodeIfPresent(Int.self, forKey: .diskFreePercent) ?? diskFreePercent
+        // Settings from before the share kept warning at the size alone.
+        diskFreePercent = try c.decodeIfPresent(Int.self, forKey: .diskFreePercent) ?? 0
         memoryPressure = try c.decodeIfPresent(Int.self, forKey: .memoryPressure) ?? memoryPressure
         cpuTemp = try c.decodeIfPresent(Int.self, forKey: .cpuTemp) ?? cpuTemp
         batteryCapacity = try c.decodeIfPresent(Int.self, forKey: .batteryCapacity) ?? batteryCapacity
@@ -65,6 +67,11 @@ public struct VitalsWatch: Sendable {
     /// under it warns at once. Less would warn each minute on a disk
     /// hovering at the limit.
     static let diskRearm: Int64 = 5_000_000_000
+    /// After a recovery the next drop warns once this long has passed since
+    /// the last warning, not the usual twelve hours, nor at once: a disk
+    /// that swings by more than `diskRearm` would warn at every swing.
+    static let diskRearmQuiet: TimeInterval = 2 * 3600
+    private var diskRearmed = false
     /// The free space read at each check of the last hour: a fall is
     /// measured from the most among them.
     private var diskReadings: [(at: Date, available: Int64)] = []
@@ -116,11 +123,13 @@ public struct VitalsWatch: Sendable {
             // One fall warns once: the next is measured from here.
             if posted["disk falling"] == now { diskReadings = [(now, disk.available)] }
             let limit = limits.diskFree(total: disk.total)
-            if disk.available >= limit + Self.diskRearm { posted["disk"] = nil }
+            if disk.available >= limit + Self.diskRearm { diskRearmed = true }
+            if diskRearmed, let last = posted["disk"], now.timeIntervalSince(last) >= Self.diskRearmQuiet { posted["disk"] = nil }
             check("disk", !critical && disk.available < limit) {
                 Alert(id: "vitals disk", title: "\(disk.name) is almost full",
                       body: "\(Self.gb(disk.available)) left. Cleanup can free space.")
             }
+            if posted["disk"] == now { diskRearmed = false }
         }
         if let memory = v.memory {
             check("memory", memory.pressure >= limits.memoryPressure, needs: Self.sustained) {
@@ -199,11 +208,22 @@ public struct VitalsWatch: Sendable {
         let day = since.formatted(date: .abbreviated, time: .omitted)
         let names = growers.prefix(3).map { grower in
             let path = grower.path.hasPrefix(home + "/") ? "~" + grower.path.dropFirst(home.count) : grower.path
-            return "\(path) +\(gb(grower.grew))"
+            return "\(shown(path)) +\(gb(grower.grew))"
         }
         return Alert(id: "vitals disk growth", title: alert.title,
                      body: alert.body.replacingOccurrences(of: " Cleanup can free space.", with: "")
                          + " Grew most since \(day): " + names.joined(separator: ", ") + ".")
+    }
+
+    /// A path fit for a notification: one line, its control characters
+    /// dropped, and a long one cut in the middle, where its start and its
+    /// own name stay. Programs name the folders, not the user.
+    static func shown(_ path: String, limit: Int = 60) -> String {
+        let breaks = CharacterSet.controlCharacters.union(.newlines)
+        let line = String(path.unicodeScalars.filter { !breaks.contains($0) }.map(Character.init))
+        guard line.count > limit else { return line }
+        let tail = (limit - 1) / 2
+        return line.prefix(limit - 1 - tail) + "…" + line.suffix(tail)
     }
 
     private static func gb(_ bytes: Int64) -> String {

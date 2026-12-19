@@ -437,7 +437,7 @@ private struct IdentityStep: View {
     }
 
     private func read() async {
-        let new = await DevIdentity.read(env: store.loginEnv, home: NSHomeDirectory())
+        let new = await DevIdentity.read(env: store.loginEnv, home: NSHomeDirectory(), git: await store.git(timeout: 20))
         if name.isEmpty { name = new.name }
         if email.isEmpty { email = new.email }
         id = new
@@ -456,7 +456,8 @@ private struct IdentityStep: View {
 
     private func saveGit() async {
         do {
-            try await DevIdentity.setGit(name: name, email: email, env: store.loginEnv)
+            guard let git = await store.git(timeout: 20) else { throw CLIError(message: "git was not found.") }
+            try await DevIdentity.setGit(name: name, email: email, git: git)
             error = nil
             await read()
         } catch {

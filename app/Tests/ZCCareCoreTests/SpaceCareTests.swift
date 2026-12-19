@@ -115,6 +115,10 @@ private let unused: @Sendable (String) -> Bool = { _ in false }
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: outside.path)
         try? FileManager.default.removeItem(at: root)
     }
+    // A folder swapped for a link is refused, and where it leads is left alone.
+    let swapped = root.appendingPathComponent("swapped")
+    try FileManager.default.createSymbolicLink(at: swapped, withDestinationURL: outside)
+    #expect(!DevCaches.makeWritable(swapped))
     #expect(DevCaches.makeWritable(tree))
     let mode = { (url: URL) in (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int) ?? 0 }
     #expect(mode(tree) & 0o200 != 0 && mode(tree.appendingPathComponent("src")) & 0o200 != 0)
@@ -182,6 +186,14 @@ private let unused: @Sendable (String) -> Bool = { _ in false }
 
 // MARK: Build output
 
+/// The arguments git itself got from a run through Git: what follows its
+/// sandbox and the settings it turns off.
+func gitArguments(_ executable: String, _ args: [String]) -> [String] {
+    guard executable == Git.sandbox, let program = args.firstIndex(of: "GIT=/git").map({ $0 + 1 }) else { return args }
+    #expect(Array(args[(program + 1)...].prefix(Git.hardening.count)) == Git.hardening)
+    return Array(args.dropFirst(program + 1 + Git.hardening.count))
+}
+
 /// Answers git as a repository would: each subcommand's result by name.
 private final class GitRecorder: Runner, @unchecked Sendable {
     private let lock = NSLock()
@@ -189,23 +201,29 @@ private final class GitRecorder: Runner, @unchecked Sendable {
     var recorded: [[String]] { lock.withLock { calls } }
     var results: [String: CommandResult]
 
-    /// `top` is the repository's folder; `changed` what it lists as
-    /// modified, deleted or new, relative to it.
-    init(ignored: Int32 = 0, tracked: String = "", committed: Date = .now.addingTimeInterval(-30 * 86400), log: Int32 = 0,
-         top: URL? = nil, changed: [String] = []) {
+    /// `top` is the repository's folder; `tracked` and `new` what it lists
+    /// as tracked and untracked, relative to it.
+    init(ignored: Int32 = 0, inFolder: String = "", committed: Date = .now.addingTimeInterval(-30 * 86400), head: Int32 = 0,
+         top: URL? = nil, tracked: [String] = [], new: [String] = []) {
         let top = top?.path ?? "/no/repo"
+        let commit = "tree 1\nauthor A <a@b> 1 +0000\ncommitter A <a@b> \(Int(committed.timeIntervalSince1970)) +0100\n\nmessage\n"
         results = ["check-ignore": CommandResult(status: ignored),
-                   "ls-files": CommandResult(status: 0, stdout: Data(tracked.utf8)),
-                   "log": CommandResult(status: log, stdout: Data("\(Int(committed.timeIntervalSince1970))\n".utf8)),
+                   "ls-files": CommandResult(status: 0, stdout: Data(inFolder.utf8)),
+                   "cat-file": CommandResult(status: head, stdout: Data(commit.utf8)),
                    "rev-parse": CommandResult(status: 0, stdout: Data("\(top)\n\(top)/.git\n".utf8)),
-                   "changed": CommandResult(status: 0, stdout: Data(changed.map { $0 + "\0" }.joined().utf8))]
+                   "tracked": CommandResult(status: 0, stdout: Data(tracked.map { $0 + "\0" }.joined().utf8)),
+                   "new": CommandResult(status: 0, stdout: Data(new.map { $0 + "\0" }.joined().utf8))]
     }
 
+    var git: Git { Git(program: "/git", home: "/h", runner: self) }
+
     func run(_ executable: String, _ args: [String], env: [String: String]) async throws -> CommandResult {
+        let args = gitArguments(executable, args)
         lock.withLock { calls.append(args) }
         // git -C <project> <subcommand> ...
         let command = args.count > 2 ? args[2] : ""
-        return results[command == "ls-files" && args.contains("-m") ? "changed" : command] ?? CommandResult(status: 128)
+        let listing = command == "ls-files" && args.contains(":/")
+        return results[listing ? (args.contains("-o") ? "new" : "tracked") : command] ?? CommandResult(status: 128)
     }
 }
 
@@ -236,7 +254,7 @@ private func flutterProject(in root: URL, days: Double = 30) throws -> URL {
     defer { try? FileManager.default.removeItem(at: root) }
     let build = try flutterProject(in: root)
     let git = GitRecorder()
-    let found = await BuildOutputs.idle([build], git: "/git", env: [:], runner: git)
+    let found = await BuildOutputs.idle([build], git: git.git)
     #expect(found.map(\.url) == [build])
     #expect(git.recorded.first == ["-C", build.deletingLastPathComponent().path, "check-ignore", "-q", "--", "build"])
 }
@@ -245,9 +263,9 @@ private func flutterProject(in root: URL, days: Double = 30) throws -> URL {
     let root = try tempDir()
     defer { try? FileManager.default.removeItem(at: root) }
     let build = try flutterProject(in: root)
-    for git in [GitRecorder(ignored: 1), GitRecorder(ignored: 128), GitRecorder(tracked: "build/keep.txt\n"),
-                GitRecorder(committed: .now.addingTimeInterval(-3 * 86400)), GitRecorder(log: 128)] {
-        #expect(await BuildOutputs.idle([build], git: "/git", env: [:], runner: git).isEmpty)
+    for git in [GitRecorder(ignored: 1), GitRecorder(ignored: 128), GitRecorder(inFolder: "build/keep.txt\n"),
+                GitRecorder(committed: .now.addingTimeInterval(-3 * 86400)), GitRecorder(head: 128)] {
+        #expect(await BuildOutputs.idle([build], git: git.git).isEmpty)
     }
 }
 
@@ -262,17 +280,17 @@ private func flutterProject(in root: URL, days: Double = 30) throws -> URL {
     for path in ["lib/src/features/a", "lib/src/features", "lib/src", "lib"] {
         try backdate(root.appendingPathComponent("app/" + path), days: 30)
     }
-    #expect(await BuildOutputs.idle([build], git: "/git", env: [:], runner: GitRecorder(top: root)).map(\.url) == [build])
-    let edited = GitRecorder(top: root, changed: ["app/lib/src/features/a/b.dart"])
-    #expect(await BuildOutputs.idle([build], git: "/git", env: [:], runner: edited).isEmpty)
-    let deleted = GitRecorder(top: root, changed: ["app/gone.dart"])
-    #expect(await BuildOutputs.idle([build], git: "/git", env: [:], runner: deleted).isEmpty)
+    #expect(await BuildOutputs.idle([build], git: GitRecorder(top: root).git).map(\.url) == [build])
+    let edited = GitRecorder(top: root, tracked: ["app/lib/src/features/a/b.dart"])
+    #expect(await BuildOutputs.idle([build], git: edited.git).isEmpty)
+    let deleted = GitRecorder(top: root, tracked: ["app/gone.dart"])
+    #expect(await BuildOutputs.idle([build], git: deleted.git).isEmpty)
     // A pull or a switch rewrites the index.
     try write(root.appendingPathComponent(".git/index"))
-    #expect(await BuildOutputs.idle([build], git: "/git", env: [:], runner: GitRecorder(top: root)).isEmpty)
+    #expect(await BuildOutputs.idle([build], git: GitRecorder(top: root).git).isEmpty)
     try backdate(deep, days: 20)
     try backdate(root.appendingPathComponent(".git/index"), days: 20)
-    #expect(await BuildOutputs.idle([build], git: "/git", env: [:], runner: edited).map(\.url) == [build])
+    #expect(await BuildOutputs.idle([build], git: edited.git).map(\.url) == [build])
 }
 
 @Test func buildOutputOfAProjectChangedLatelyIsNotAskedOfGit() async throws {
@@ -281,7 +299,7 @@ private func flutterProject(in root: URL, days: Double = 30) throws -> URL {
     let build = try flutterProject(in: root)
     try backdate(build.deletingLastPathComponent().appendingPathComponent("lib/main.dart"), days: 3)
     let git = GitRecorder()
-    #expect(await BuildOutputs.idle([build], git: "/git", env: [:], runner: git).isEmpty)
+    #expect(await BuildOutputs.idle([build], git: git.git).isEmpty)
     #expect(git.recorded.isEmpty)
 }
 
@@ -291,12 +309,16 @@ private let GB: Int64 = 1_000_000_000
 
 @Test func lowDiskLimitIsTheLargerOfItsSizeAndShare() {
     let limits = VitalLimits()
-    #expect(limits.diskFree(total: 1000 * GB) == 100 * GB)
+    #expect(limits.diskFree(total: 2000 * GB) == 100 * GB)
+    #expect(limits.diskFree(total: 1000 * GB) == 50 * GB)
     #expect(limits.diskFree(total: 200 * GB) == 30 * GB)
     var watch = VitalsWatch()
     var v = Vitals()
     v.disk = Disk(name: "Macintosh HD", total: 1000 * GB, available: 80 * GB)
-    #expect(watch.alerts(for: v, now: Date(timeIntervalSince1970: 0)).map(\.id) == ["vitals disk"])
+    #expect(watch.alerts(for: v, now: Date(timeIntervalSince1970: 0)).isEmpty)
+    // Two hours on, so the drop is not also a fall within the hour.
+    v.disk?.available = 45 * GB
+    #expect(watch.alerts(for: v, now: Date(timeIntervalSince1970: 7200)).map(\.id) == ["vitals disk"])
     var small = VitalsWatch()
     v.disk = Disk(name: "Macintosh HD", total: 200 * GB, available: 35 * GB)
     #expect(small.alerts(for: v, now: Date(timeIntervalSince1970: 0)).isEmpty)
@@ -307,7 +329,7 @@ private let GB: Int64 = 1_000_000_000
 @Test func lowDiskWarnsTwiceADayAtMostWhileItStaysLow() {
     var watch = VitalsWatch()
     var v = Vitals()
-    v.disk = Disk(name: "Macintosh HD", total: 500 * GB, available: 40 * GB)
+    v.disk = Disk(name: "Macintosh HD", total: 1000 * GB, available: 40 * GB)
     let now = Date(timeIntervalSince1970: 0)
     #expect(watch.alerts(for: v, now: now).map(\.id) == ["vitals disk"])
     #expect(watch.alerts(for: v, now: now.addingTimeInterval(11 * 3600)).isEmpty)
@@ -318,7 +340,7 @@ private let GB: Int64 = 1_000_000_000
     var watch = VitalsWatch()
     var v = Vitals()
     let now = Date(timeIntervalSince1970: 0)
-    v.disk = Disk(name: "Macintosh HD", total: 500 * GB, available: 45 * GB)
+    v.disk = Disk(name: "Macintosh HD", total: 1000 * GB, available: 45 * GB)
     #expect(watch.alerts(for: v, now: now).map(\.id) == ["vitals disk"])
     // Just over the 50 GB limit and back: still the same shortage.
     v.disk?.available = 52 * GB
@@ -328,10 +350,24 @@ private let GB: Int64 = 1_000_000_000
     // Space came back, and goes again.
     v.disk?.available = 60 * GB
     #expect(watch.alerts(for: v, now: now.addingTimeInterval(10_800)).isEmpty)
-    #expect(watch.posted["disk"] == nil)
     // An hour later, so the drop is not also a fall within the hour.
     v.disk?.available = 45 * GB
     #expect(watch.alerts(for: v, now: now.addingTimeInterval(18_000)).map(\.id) == ["vitals disk"])
+}
+
+@Test func aDiskSwingingAcrossTheLimitWarnsEveryTwoHoursAtMost() {
+    var watch = VitalsWatch()
+    var v = Vitals()
+    let start = Date(timeIntervalSince1970: 0)
+    var warned: [TimeInterval] = []
+    // Every 20 minutes 8 GB come and go across the 50 GB limit: past the
+    // re-arm level each time, never a fall of 10 GB.
+    for step in 0..<18 {
+        let at = Double(step) * 1200
+        v.disk = Disk(name: "Macintosh HD", total: 1000 * GB, available: step.isMultiple(of: 2) ? 47 * GB : 55 * GB)
+        if !watch.alerts(for: v, now: start.addingTimeInterval(at)).isEmpty { warned.append(at) }
+    }
+    #expect(warned == [0, 7200, 14_400])
 }
 
 @Test func lowDiskAlertNamesWhatGrewAndOpensSpaceLens() {
@@ -346,8 +382,20 @@ private let GB: Int64 = 1_000_000_000
     #expect(VitalsWatch.naming(growers, since: .now, in: critical, home: "/h") == critical)
 }
 
-@Test func vitalLimitsFromAnOlderVersionTakeTheDiskShare() throws {
+@Test func vitalLimitsFromAnOlderVersionKeepWarningAtTheSizeAlone() throws {
     let old = #"{"diskFreeGB":20,"memoryPressure":90}"#
     let limits = try JSONDecoder().decode(VitalLimits.self, from: Data(old.utf8))
-    #expect(limits.diskFreeGB == 20 && limits.diskFreePercent == 10)
+    #expect(limits.diskFreeGB == 20 && limits.diskFreePercent == 0)
+    #expect(limits.diskFree(total: 1000 * GB) == 20 * GB)
+    let saved = try JSONDecoder().decode(VitalLimits.self, from: JSONEncoder().encode(VitalLimits()))
+    #expect(saved.diskFreePercent == 5)
+}
+
+@Test func lowDiskAlertShowsFolderNamesOnOneShortLine() {
+    let alert = Alert(id: "vitals disk", title: "t", body: "1 GB left.")
+    let long = "/h/" + String(repeating: "a", count: 80) + "/\nfake: click here\u{7}"
+    let body = VitalsWatch.naming([Grower(path: long, grew: GB)], since: .now, in: alert, home: "/h").body
+    #expect(!body.contains("\n") && !body.contains("\u{7}"))
+    let shown = VitalsWatch.shown("~/" + String(repeating: "a", count: 80) + "/cache")
+    #expect(shown.count == 60 && shown.hasPrefix("~/aaa") && shown.hasSuffix("a/cache") && shown.contains("…"))
 }

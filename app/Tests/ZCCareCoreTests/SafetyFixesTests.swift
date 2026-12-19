@@ -330,13 +330,13 @@ func trashedRecord(_ original: URL, at inTrash: URL) -> Trashed {
     #expect(recorder.recorded.filter { $0.args.first != "context" }.map(\.args) == [["--context", "colima"] + Docker.capBuildCache])
 }
 
-@Test func dockerSkipsTheCapAndSaysWhyWhenTheClientRefusesIt() async throws {
+@Test func dockerCapsWithTheOlderFlagWhenTheClientRefusesTheNewOne() async throws {
     let old = Recorder(current: "colima\tunix:///h/.colima/default/docker.sock", refused: "--max-used-space")
     let result = try await Docker.step("docker", Docker.capBuildCache, env: [:], runner: old)
-    #expect(result.status != 0)
-    #expect(result.stderr == Docker.capRefused)
-    // Nothing but the refused cap ran: the whole cache stays.
-    #expect(old.recorded.filter { $0.args.first != "context" }.map(\.args) == [["--context", "colima"] + Docker.capBuildCache])
+    #expect(result.status == 0)
+    // The cap again, never a prune of the whole cache.
+    #expect(old.recorded.filter { $0.args.first != "context" }.map(\.args)
+        == [["--context", "colima"] + Docker.capBuildCache, ["--context", "colima"] + Docker.capBuildCacheOlder])
 }
 
 @Test func dockerStepFailsWithoutFallbackForAnythingButTheCap() async throws {

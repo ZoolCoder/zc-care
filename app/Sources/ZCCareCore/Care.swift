@@ -18,6 +18,14 @@ public enum OwnFolder {
     }
 }
 
+/// A plain file this user owns, not a link to one.
+public enum OwnFile {
+    public static func check(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG && info.st_uid == getuid()
+    }
+}
+
 /// The apps that hold a file open, read from `lsof -Fc` output.
 public enum OpenFile {
     public static func holders(_ output: String) -> [String] {

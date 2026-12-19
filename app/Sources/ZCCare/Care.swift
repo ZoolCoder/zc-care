@@ -55,6 +55,9 @@ final class Care {
     /// The scans to run again once the running one ends: files came back
     /// from the Trash while it ran, and it may not have seen them.
     private var rescansAfterScan: Set<ActivityEntry.Rescan> = []
+    /// The lists a Put Back waits to read again while a read of theirs
+    /// still runs: one wait covers every Put Back made before it ends.
+    private var waitingRescans: Set<ActivityEntry.Rescan> = []
     /// Held from the first check to the end of a removal that asks first, so
     /// a second click cannot start the same flow while the first checks.
     private var removing = false
@@ -340,16 +343,43 @@ final class Care {
         save()
     }
 
+    /// Reads the list again. A read of it already running, from a Put Back
+    /// or a Rescan button, may have passed the files before they came
+    /// back, and the list's own guard would turn this one away: it waits
+    /// for that read to end instead.
     private func run(_ scan: ActivityEntry.Rescan) async {
+        if isReading(scan) {
+            guard waitingRescans.insert(scan).inserted else { return }
+            while isReading(scan), (try? await Task.sleep(for: .milliseconds(250))) != nil {}
+            // Out of the wait before the read starts, so a Put Back during the read waits for it in turn.
+            waitingRescans.remove(scan)
+            guard !Task.isCancelled else { return }
+        }
         switch scan {
         case .junk: await monitor.scan()
         case .ai: await scanAI()
         case .files: await scanFiles()
         case .cleanup: await scanCleanup()
         case .developer: await scanDeveloper()
-        case .apps: await loadApps()
+        case .apps:
+            // As the Rescan button does: apps back from the Trash change what is left over and what is a copy.
+            orphans = nil
+            appCopies = nil
+            await loadApps()
         case .agents: await loadAgents()
         case .privacy: await loadBrowserTraces()
+        }
+    }
+
+    private func isReading(_ scan: ActivityEntry.Rescan) -> Bool {
+        switch scan {
+        case .junk: monitor.scanning
+        case .ai: scanningAI
+        case .files: scanningFiles || findingDuplicates
+        case .cleanup: scanningCleanup
+        case .developer: scanningDeveloper
+        case .apps: loadingApps
+        case .agents, .privacy: false
         }
     }
 
@@ -856,11 +886,10 @@ final class Care {
 
     /// Build output of idle projects that no running command points into.
     private func findBuildOutputs(_ folders: [URL]? = nil) async -> [LargeFile] {
-        guard let git = store.program("git") else { return [] }
+        guard let git = await store.git(timeout: 30) else { return [] }
         let roots = ProjectDependencies.roots(home: NSHomeDirectory())
-        let env = store.loginEnv
         let found = await Task.detached(priority: .utility) {
-            await BuildOutputs.idle(folders ?? BuildOutputs.candidates(roots: roots), git: git, env: env, runner: ProcessRunner(timeout: 30))
+            await BuildOutputs.idle(folders ?? BuildOutputs.candidates(roots: roots), git: git)
         }.value
         let running = Set(ProjectDependencies.running(found, commands: await Monitor.commands()).map(\.id))
         return found.filter { !running.contains($0.id) }
@@ -1877,14 +1906,19 @@ final class Care {
         let home = NSHomeDirectory()
         let modCache = cache == .goToolchains ? await goModCache() : ""
         let ignore = store.ignoreList
-        let (urls, size) = await Task.detached(priority: .utility) {
+        guard !Task.isCancelled else { return Store.cancelled }
+        // On the walk threads, so cancelling the task stops the walks and the mode changes.
+        let (urls, size) = await Walks.run {
             let inUse = TempFolders.inUse(lsof: listing.open, commands: listing.commands)
             let found = cache == .goToolchains ? GoToolchains.stale(modCache: modCache, inUse: inUse)
                 : BrowserBuilds.stale(home: home, inUse: inUse)
-            // Go makes its toolchains read-only; one that stays so is left.
-            let ready = found.filter { !ignore.touches($0) && (!OwnFolder.check($0.path) || DevCaches.makeWritable($0)) }
+            // Go makes its toolchains read-only; a folder that stays so, or is
+            // no longer a real folder of this user, is left. Its downloads are files.
+            let ready = found.filter { url in
+                !ignore.touches(url) && !Cancellation.requested && (OwnFile.check(url.path) || DevCaches.makeWritable(url))
+            }
             return (ready, ready.reduce(0) { $0 + DiskUsage.allocated($1) })
-        }.value
+        }
         guard !Task.isCancelled else { return Store.cancelled }
         let (failure, trashed): (String?, [Trashed]) = urls.isEmpty ? (nil, []) : await recycle(urls)
         if failure == nil || !trashed.isEmpty {

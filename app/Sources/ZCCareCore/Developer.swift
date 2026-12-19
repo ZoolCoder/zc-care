@@ -44,8 +44,10 @@ public enum ProjectDependencies {
         return read.compactMap { $0?.0 }.sorted { $0.size > $1.size }
     }
 
-    /// How many dependency folders are read at once.
-    static let sizers = 6
+    /// How many dependency folders are read at once. The threads are
+    /// parallelMap's own, outside the walk threads' limit, so they are no
+    /// more than those: the disk serves this scan as it would one walk each.
+    static let sizers = Walks.width
 
     public static func idle(_ folders: [LargeFile], olderThan days: Int = 90, now: Date = .now) -> [LargeFile] {
         let cutoff = now.addingTimeInterval(-Double(days) * 86400)
@@ -222,13 +224,12 @@ public enum BuildOutputs {
 
     /// The folders whose project nothing changed in for two weeks, read
     /// first as it is cheap, and that `untracked` clears, biggest first.
-    public static func idle(_ folders: [URL], git: String, env: [String: String], runner: any Runner,
-                            now: Date = .now) async -> [LargeFile] {
+    public static func idle(_ folders: [URL], git: Git, now: Date = .now) async -> [LargeFile] {
         let cutoff = now.addingTimeInterval(-Double(idleDays) * 86400)
         var found: [LargeFile] = []
         for folder in folders where isOutput(folder) {
             let touched = ProjectDependencies.lastTouched(project: folder.deletingLastPathComponent(), skipping: folder.lastPathComponent)
-            guard touched < cutoff, await untracked(folder, git: git, env: env, runner: runner, cutoff: cutoff) else { continue }
+            guard touched < cutoff, await untracked(folder, git: git, cutoff: cutoff) else { continue }
             found.append(LargeFile(url: folder, size: DiskUsage.allocated(folder), modified: touched))
         }
         return found.sorted { $0.size > $1.size }
@@ -239,30 +240,43 @@ public enum BuildOutputs {
     /// to a file it tracks or would track, however deep, nor to its index.
     /// Any answer git cannot give, outside a repository or before its
     /// first commit, is a no.
-    static func untracked(_ folder: URL, git: String, env: [String: String], runner: any Runner, cutoff: Date) async -> Bool {
-        let project = folder.deletingLastPathComponent().path
-        var env = env
-        env["GIT_OPTIONAL_LOCKS"] = "0"
-        func run(_ args: [String]) async -> CommandResult? {
-            let r = try? await runner.run(git, ["-C", project] + args, env: env)
-            return r?.status == 0 ? r : nil
-        }
-        guard await run(["check-ignore", "-q", "--", folder.lastPathComponent]) != nil,
-              let tracked = await run(["ls-files", "--", folder.lastPathComponent]), tracked.stdout.isEmpty,
-              let log = await run(["log", "-1", "--format=%ct"]),
-              let seconds = TimeInterval(log.output.trimmingCharacters(in: .whitespacesAndNewlines)),
-              Date(timeIntervalSince1970: seconds) < cutoff,
-              let dirs = await run(["rev-parse", "--show-toplevel", "--absolute-git-dir"]),
+    static func untracked(_ folder: URL, git: Git, cutoff: Date) async -> Bool {
+        let project = ["-C", folder.deletingLastPathComponent().path]
+        guard await git.output(project + ["check-ignore", "-q", "--", folder.lastPathComponent]) != nil,
+              let tracked = await git.output(project + ["ls-files", "--", folder.lastPathComponent]), tracked.stdout.isEmpty,
+              let head = await git.output(project + ["cat-file", "commit", "HEAD"]),
+              let committed = committerDate(head.output), committed < cutoff,
+              let dirs = await git.output(project + ["rev-parse", "--show-toplevel", "--absolute-git-dir"]),
               case let lines = dirs.output.split(separator: "\n").map(String.init), lines.count == 2,
-              let changed = await run(["ls-files", "-m", "-o", "--exclude-standard", "-z", "--full-name", ":/"]) else { return false }
+              let all = await git.output(project + ["ls-files", "-z", "--full-name", ":/"]),
+              let new = await git.output(project + ["ls-files", "-o", "--exclude-standard", "-z", "--full-name", ":/"]) else { return false }
         // A checkout or a pull rewrites the index; HEAD moves with a switch.
         let marks = ["index", "HEAD"].map { lines[1] + "/" + $0 }
             .filter { FileManager.default.fileExists(atPath: $0) }
-        // A file deleted but not committed cannot be dated, so it counts as new.
-        let paths = changed.output.split(separator: "\0").map { lines[0] + "/" + $0 }
-        return (marks + paths).allSatisfy { path in
-            ((try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date).map { $0 < cutoff } ?? false
+        // Dates, not contents: git would hash a file whose date moved, and a
+        // filter the repository names would run then. A tracked file gone
+        // cannot be dated, so it counts as changed.
+        let paths = (all.output + new.output).split(separator: "\0").map { lines[0] + "/" + $0 }
+        return (marks + paths).allSatisfy { modified($0).map { $0 < cutoff } ?? false }
+    }
+
+    /// The committer's time in a commit as `git cat-file commit` prints it:
+    /// "committer Name <mail> 1700000000 +0100", in the header before the
+    /// first empty line.
+    static func committerDate(_ commit: String) -> Date? {
+        for line in commit.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.isEmpty { return nil }
+            guard line.hasPrefix("committer ") else { continue }
+            let fields = line.split(separator: " ")
+            return fields.count >= 3 ? TimeInterval(fields[fields.count - 2]).map(Date.init(timeIntervalSince1970:)) : nil
         }
+        return nil
+    }
+
+    private static func modified(_ path: String) -> Date? {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec))
     }
 }
 

@@ -73,9 +73,13 @@ private func bundleRecord(_ path: String, id: String?, hex: String = "0x645c") -
     let sparkle = home + "/Library/Caches/com.example.app/org.sparkle-project.Sparkle/Launcher/a1/Updater.app"
     let trashed = home + "/.Trash/Sourcetree.app.1792027617"
     let appleInCache = home + "/Library/Caches/com.apple.helper/Helper.app"
-    for path in [installed, flutter, derived, noindex, puppeteer, sparkle, trashed, appleInCache] { try folder(path) }
+    let installedInBuild = home + "/Applications/build/Tool.app"
+    for path in [installed, flutter, derived, noindex, puppeteer, sparkle, trashed, appleInCache, installedInBuild] { try folder(path) }
     let gone = home + "/Applications/Gone.app"
+    // On a disk not plugged in: it may come back.
     let unmounted = "/Volumes/zccare-not-mounted-\(UUID().uuidString)/App.app"
+    let runTogether = home + "/Applications/Gone.app\n/Applications/Other.app"
+    let steppingBack = home + "/Developer/../Applications/Fine.app"
     let system = "/System/zccare-not-there/App.app"
     let records: [LaunchServices.Record] = [
         .init(path: installed, identifier: "com.example.fine"),
@@ -90,8 +94,12 @@ private func bundleRecord(_ path: String, id: String?, hex: String = "0x645c") -
         .init(path: sparkle, identifier: "org.sparkle-project.Sparkle.Updater"),
         .init(path: trashed, identifier: "com.torusknot.SourceTreeNotMAS"),
         .init(path: appleInCache, identifier: "com.apple.helper"),
+        .init(path: installedInBuild, identifier: "com.example.tool"),
+        .init(path: runTogether, identifier: "com.example.odd"),
+        .init(path: steppingBack, identifier: "com.example.fine"),
     ]
-    #expect(LaunchServices.junk(records, home: home) == [gone, unmounted, flutter, derived, noindex, puppeteer, sparkle, trashed])
+    #expect(LaunchServices.junk(records, home: home) == [gone, flutter, derived, noindex, puppeteer, sparkle, trashed])
+    #expect(!LaunchServices.isBuildOutput("/Applications/build/Tool.app") && !LaunchServices.isBuildOutput("/build/Tool.app"))
 }
 
 @Test func junkKeepsOnlyTheNewestClaudeCodeVersion() throws {
@@ -168,6 +176,18 @@ private func copy(_ path: String, _ version: String?, running: Bool = false, mod
     #expect(groups.count == 1)
     #expect(groups[0].keep == new)
     #expect(groups[0].others == [old])
+}
+
+@Test func aPreReleaseRanksBelowItsRelease() {
+    for pre in ["2.0-beta", "2.0b1", "2.0rc2", "2.0 RC 1", "2.0a"] {
+        #expect(DuplicateApps.compareVersions(pre, "2.0") == .orderedAscending, "\(pre)")
+        #expect(DuplicateApps.compareVersions(pre, "1.9") == .orderedDescending, "\(pre)")
+    }
+    #expect(DuplicateApps.compareVersions("2.0b2", "2.0b10") == .orderedAscending)
+    #expect(DuplicateApps.compareVersions("2.0 build 5", "2.0") == .orderedDescending)
+    let beta = copy("/Applications/A Beta.app", "2.0-beta", modified: 300)
+    let release = copy("/Applications/A.app", "2.0", modified: 100)
+    #expect(DuplicateApps.group([beta, release])[0].keep == release)
 }
 
 @Test func copiesOnTheSameVersionKeepTheRunningThenTheNewest() {
