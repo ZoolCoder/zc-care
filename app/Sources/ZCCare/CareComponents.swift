@@ -160,6 +160,8 @@ struct FileRow: View {
     var showsFolder = false
     var dateLabel = "modified"
     var flag: String?
+    /// Removes the row's file in place of `Care.trash`.
+    var remove: ((LargeFile) -> Void)?
 
     var body: some View {
         let folder = (file.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
@@ -173,7 +175,9 @@ struct FileRow: View {
             }
             .controlSize(.small)
             .help("Show in Finder")
-            Button(removalButton(care.store)) { Task { await care.trash(file) } }
+            Button(removalButton(care.store)) {
+                if let remove { remove(file) } else { Task { await care.trash(file) } }
+            }
                 .controlSize(.small)
                 .help(removalVerb(care.store))
                 .gatedOnBusy(care.store)
@@ -296,6 +300,8 @@ struct FileList: View {
     @Bindable var care: Care
     let files: [LargeFile]
     var dateLabel = "modified"
+    /// Each row's own Remove goes through `action` too, not `Care.trash`.
+    var rowsUseAction = false
     /// Removes the files picked.
     let action: ([LargeFile]) -> Void
     @State private var picked: Set<String> = []
@@ -304,7 +310,7 @@ struct FileList: View {
         ForEach(files) { file in
             HStack(spacing: 10) {
                 PickBox(id: file.id, picked: $picked)
-                FileRow(care: care, file: file, dateLabel: dateLabel)
+                FileRow(care: care, file: file, dateLabel: dateLabel, remove: rowsUseAction ? { action([$0]) } : nil)
             }
             .padding(.leading, 8)
         }

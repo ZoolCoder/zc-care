@@ -72,13 +72,18 @@ public enum Maintenance {
         // was killed; volume prune takes only unnamed volumes no container uses.
         if let docker {
             tasks.append(MaintenanceTask(id: "docker", title: "Prune Docker",
-                                         detail: "Dangling images, unused networks, build cache, stopped Testcontainers containers and unnamed volumes no container uses; other containers stay.",
+                                         detail: "Dangling images, unused networks, stopped Testcontainers containers and unnamed volumes no container uses; other containers stay.",
                                          symbol: "shippingbox.fill",
                                          steps: [[docker, "container", "prune", "-f", "--filter", Docker.testcontainers],
                                                  [docker, "volume", "prune", "-f", "--filter", Docker.anonymousVolumes],
-                                                 [docker, "image", "prune", "-f"], [docker, "network", "prune", "-f", "--filter", "until=1h"],
-                                                 [docker, "builder", "prune", "-f"]],
+                                                 [docker, "image", "prune", "-f"], [docker, "network", "prune", "-f", "--filter", "until=1h"]],
                                          docker: true, every: 14 * day))
+            // Daily on its own: builds fill the cache within days, and the
+            // cap keeps what they reuse, so it cannot be too often.
+            tasks.append(MaintenanceTask(id: "dockercache", title: "Cap Docker Build Cache",
+                                         detail: "Prunes the oldest unused build cache until at most 10 GB of it is left.",
+                                         symbol: "square.stack.3d.down.right.fill", steps: [[docker] + Docker.capBuildCache],
+                                         docker: true, every: day))
         }
         return tasks
     }

@@ -55,6 +55,16 @@ struct CleanupView: View {
                         }
                         FileList(care: care, files: care.brokenPrefs) { files in Task { await care.trashFiles(files, title: "Broken Preferences") } }
                     }
+                    CareSection("Temporary Folders") {
+                        if care.tempFolders.isEmpty {
+                            Text(care.scanningCleanup ? "Looking through the temp folders…" : "No temp folder is left over from a run that is done.")
+                                .foregroundStyle(.secondary).padding(10)
+                        } else {
+                            Text("Folders in /tmp and go-build folders that runs left behind and only a restart clears. Nothing in them changed for a day, no process uses them, and none holds a git repository.")
+                                .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 6)
+                        }
+                        FileList(care: care, files: care.tempFolders, dateLabel: "changed", rowsUseAction: true) { folders in Task { await care.trashTempFolders(folders) } }
+                    }
                     CareSection("Mail Attachments") {
                         if care.mailAttachments.isEmpty {
                             Text(care.scanningCleanup ? "Looking through Mail's folders…"

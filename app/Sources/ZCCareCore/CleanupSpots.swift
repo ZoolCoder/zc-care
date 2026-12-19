@@ -97,3 +97,113 @@ public enum TrashBins {
         }
     }
 }
+
+/// Folders runs leave in a temp folder and never clear: agents' scratch
+/// copies in /tmp, which only a restart empties, and the go-build work
+/// folders a killed `go test` or `go run` leaves in the user's temp
+/// folder. One is listed only when it is a real folder of this user that
+/// no process uses, holding no git repository, socket or pipe, with
+/// nothing in it changed for a day.
+public enum TempFolders {
+    static let idleFor: TimeInterval = 86400
+
+    /// Claude Code's own folders stay: its sessions and daemon run from
+    /// them, and AI Clutter clears a session's insides by its own rule.
+    public static func scratch(root: String = "/private/tmp", inUse: (String) -> Bool, now: Date = .now) -> [LargeFile] {
+        find(in: root, named: { $0 != "claude" && !$0.hasPrefix("claude-") && !$0.hasPrefix("cc-daemon-") }, inUse: inUse, now: now)
+    }
+
+    public static func goBuild(root: String = NSTemporaryDirectory(), inUse: (String) -> Bool, now: Date = .now) -> [LargeFile] {
+        find(in: root, named: { $0.hasPrefix("go-build") }, inUse: inUse, now: now)
+    }
+
+    static func find(in root: String, named wanted: (String) -> Bool, inUse: (String) -> Bool, now: Date) -> [LargeFile] {
+        // Not standardizingPath: it turns /private/tmp into /tmp, and
+        // Removal refuses anything right under /tmp as a top-level folder.
+        let root = root.hasSuffix("/") ? String(root.dropLast()) : root
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []
+        return names.filter(wanted).compactMap { name in
+            let path = root + "/" + name
+            guard OwnFolder.check(path), !escaped(name), !inUse(path) else { return nil }
+            return idle(URL(fileURLWithPath: path), since: now.addingTimeInterval(-idleFor))
+        }
+        .sorted { $0.size > $1.size }
+    }
+
+    /// One walk for the whole check, as the biggest of these hold copies of
+    /// node_modules: the newest change anywhere inside, which the folder's
+    /// own date does not show, and the space it takes. Nil at the first
+    /// entry changed since `cutoff`, socket, pipe or git repository, and
+    /// when the walk cannot finish: what it did not read may be in use.
+    static func idle(_ folder: URL, since cutoff: Date) -> LargeFile? {
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileResourceTypeKey, .totalFileAllocatedSizeKey]
+        guard let own = try? folder.resourceValues(forKeys: keys), let changed = own.contentModificationDate, changed < cutoff else { return nil }
+        var newest = changed, size = Int64(own.totalFileAllocatedSize ?? 0), unreadable = false
+        guard let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys),
+                                                         errorHandler: { _, _ in unreadable = true; return false }) else { return nil }
+        for case let entry as URL in walk {
+            guard !Task.isCancelled, let v = try? entry.resourceValues(forKeys: keys), let date = v.contentModificationDate,
+                  date < cutoff, !isLive(entry, type: v.fileResourceType, in: folder) else { return nil }
+            newest = max(newest, date)
+            size += Int64(v.totalFileAllocatedSize ?? 0)
+        }
+        return unreadable ? nil : LargeFile(url: folder, size: size, modified: newest)
+    }
+
+    /// lsof prints a name with bytes outside printable ASCII, or a
+    /// backslash, escaped, so it would never match the folder's own path:
+    /// such a folder counts as in use.
+    static func escaped(_ name: String) -> Bool {
+        name.utf8.contains { $0 < 0x20 || $0 > 0x7E || $0 == UInt8(ascii: "\\") }
+    }
+
+    /// A socket or pipe a server listens on, or a repository's history. A
+    /// package may ship its .git in node_modules/<package> or
+    /// node_modules/@scope/<package>; that is no one's work. One deeper
+    /// down is someone's checkout.
+    static func isLive(_ entry: URL, type: URLFileResourceType?, in folder: URL) -> Bool {
+        if type == .socket || type == .namedPipe { return true }
+        let parts = Array(entry.path.dropFirst(folder.path.count).split(separator: "/"))
+        return parts.last == ".git" && !shippedByPackage(parts)
+    }
+
+    static func shippedByPackage(_ parts: [Substring]) -> Bool {
+        let n = parts.count
+        if n >= 3, parts[n - 3] == "node_modules" { return !parts[n - 2].hasPrefix("@") }
+        return n >= 4 && parts[n - 4] == "node_modules" && parts[n - 3].hasPrefix("@")
+    }
+
+    /// Whether a process uses the path or anything below it: as its working
+    /// folder, its program or an open file, the names `lsof -Fn` prints, or
+    /// in its arguments as `ps` prints them.
+    public static func inUse(lsof: String, commands: [String]) -> (String) -> Bool {
+        // Each open path and every folder above it, so a folder is one lookup.
+        var open = Set<Substring>()
+        for line in lsof.split(whereSeparator: \.isNewline) where line.hasPrefix("n/") {
+            var path = line.dropFirst()
+            while !path.isEmpty, open.insert(path).inserted, let slash = path.lastIndex(of: "/") {
+                path = path[..<slash]
+            }
+        }
+        return { path in
+            spellings(path).contains { p in open.contains(Substring(p)) || AIClutter.used(URL(fileURLWithPath: p), by: commands) }
+        }
+    }
+
+    /// The output of lsof or ps, when it can be trusted to name everything
+    /// in use: the program exited by itself, with a status it uses for a
+    /// complete listing, and printed something. lsof exits 1 when it could
+    /// not list some files, which still lists the rest.
+    public static func listing(_ result: CommandResult?, accepting statuses: Set<Int32>) -> String? {
+        guard let result, result.exited, statuses.contains(result.status), !result.stdout.isEmpty else { return nil }
+        return result.output
+    }
+
+    /// lsof prints /tmp and /var under /private, where they lie; ps prints
+    /// a path as it was typed.
+    static func spellings(_ path: String) -> [String] {
+        if path.hasPrefix("/private/") { return [path, String(path.dropFirst("/private".count))] }
+        if path.hasPrefix("/tmp/") || path.hasPrefix("/var/") { return [path, "/private" + path] }
+        return [path]
+    }
+}

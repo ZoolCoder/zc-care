@@ -16,6 +16,9 @@ public enum Docker {
 
     public static let pruneBuildCache = ["builder", "prune", "--force"]
     public static let pruneDanglingImages = ["image", "prune", "--force"]
+    /// Prunes unused build cache, oldest first, until at most 10 GB of it
+    /// is left: the next build still finds its recent layers.
+    public static let capBuildCache = ["builder", "prune", "--force", "--max-used-space", "10gb"]
     /// The label Testcontainers puts on every container it starts.
     static let testcontainers = "label=org.testcontainers=true"
     /// The label Docker 23 and later puts on a volume made without a name.
@@ -40,6 +43,18 @@ public enum Docker {
         let context = await localContext(docker, env: env, runner: runner)
         return try await runner.run(docker, ["--context", context.name] + arguments, env: env)
     }
+
+    /// Runs one step of a maintenance task through `run`. An older client
+    /// refuses the cap as an unknown flag; the step then fails with a
+    /// reason to read, and nothing is pruned: a daily prune of the whole
+    /// cache would cost every build its layers.
+    public static func step(_ docker: String, _ arguments: [String], env: [String: String], runner: any Runner) async throws -> CommandResult {
+        let result = try await run(docker, arguments, env: env, runner: runner)
+        guard arguments == capBuildCache, result.status != 0, result.stderr.contains("unknown flag") else { return result }
+        return CommandResult(status: result.status, stderr: capRefused)
+    }
+
+    static let capRefused = "This Docker client cannot cap the build cache; nothing was pruned. Update Docker to use it."
 
     private static func local(_ env: [String: String]) -> [String: String] {
         var env = env

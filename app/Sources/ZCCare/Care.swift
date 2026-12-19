@@ -92,6 +92,8 @@ final class Care {
     var brokenPrefs: [LargeFile] = []
     var mailAttachments: [LargeFile] = []
     var trashBins: [TrashBin] = []
+    /// Folders in /tmp and the user's temp folder that runs left behind.
+    var tempFolders: [LargeFile] = []
     var scanningCleanup = false
     var scanningDeveloper = false
     /// Whether a developer scan has finished: before one, a nil `docker`
@@ -206,6 +208,7 @@ final class Care {
         apps.removeAll { list.touches($0.url) }
         orphans = orphans?.filter { !$0.paths.contains(where: list.touches) }
         aiJunk.removeAll { $0.paths.contains(where: list.touches) }
+        tempFolders = list.keep(tempFolders)
         cloud = cloud?.map { scan in
             var scan = scan
             scan.files = list.keep(scan.files)
@@ -602,6 +605,7 @@ final class Care {
         oldDownloads.removeAll { ids.contains($0.id) }
         brokenPrefs.removeAll { ids.contains($0.id) }
         mailAttachments.removeAll { ids.contains($0.id) }
+        tempFolders.removeAll { ids.contains($0.id) }
         diskImages.removeAll { ids.contains($0.id) }
         dependencies.removeAll { ids.contains($0.id) }
         duplicates = duplicates.compactMap { group in
@@ -623,8 +627,20 @@ final class Care {
     /// nothing may be taken for unused.
     private func workingDirectories() async -> String? {
         let r = try? await ProcessRunner(timeout: 10).run("/usr/sbin/lsof", ["-a", "-d", "cwd", "-Fcn"], env: [:])
-        guard let output = r?.output, !output.isEmpty else {
+        guard let output = TempFolders.listing(r, accepting: [0, 1]) else {
             store.message = Store.Message(text: "Could not tell which folders are in use (lsof failed). Nothing was removed.", failed: true)
+            return nil
+        }
+        return output
+    }
+
+    /// Every path a process has open, its working folder and program among
+    /// them, from lsof. Nil, with a message, when lsof fails, as for
+    /// workingDirectories.
+    private func openPaths() async -> String? {
+        let r = try? await ProcessRunner(timeout: 60).run("/usr/sbin/lsof", ["-nPw", "-Fn"], env: [:])
+        guard let output = TempFolders.listing(r, accepting: [0, 1]) else {
+            store.message = Store.Message(text: "Could not tell which temp folders are in use (lsof failed), so none are listed.", failed: true)
             return nil
         }
         return output
@@ -1053,7 +1069,48 @@ final class Care {
             (BrokenPreferences.find(home: home), MailAttachments.find(home: home, minimum: minimum),
              TrashBins.find(home: home, volumes: TrashBins.mountedVolumes()))
         }.value
+        tempFolders = await findTempFolders() ?? []
         applyIgnoreList()
+    }
+
+    /// The temp folders no run needs any more; nil, with a message, when
+    /// what is in use cannot be told.
+    private func findTempFolders() async -> [LargeFile]? {
+        guard let open = await openPaths() else { return nil }
+        let ps = try? await ProcessRunner(timeout: 15).run("/bin/ps", ["-Ao", "command"], env: [:])
+        guard let listed = TempFolders.listing(ps, accepting: [0]) else {
+            store.message = Store.Message(text: "Could not tell which temp folders are in use (ps failed), so none are listed.", failed: true)
+            return nil
+        }
+        let commands = listed.split(separator: "\n").map(String.init)
+        return await Task.detached(priority: .utility) {
+            let inUse = TempFolders.inUse(lsof: open, commands: commands)
+            return TempFolders.scratch(inUse: inUse) + TempFolders.goBuild(inUse: inUse)
+        }.value
+    }
+
+    /// The picked temp folders go after a last look, and only those a fresh
+    /// check still finds idle: a run may have started in one since the scan.
+    func trashTempFolders(_ picked: [LargeFile]) async {
+        guard store.busy == nil, !removing, !picked.isEmpty, allowed(picked.map(\.url)) else { return }
+        removing = true
+        defer { removing = false }
+        let review = Review(title: store.removeQuestion(Store.counted(picked.count, "folder")), items: picked.map(ReviewItem.init),
+                            button: store.removeButton)
+        guard await confirm(review), store.busy == nil else { return }
+        store.busy = "Removing \(Store.counted(picked.count, "folder"))"
+        defer { store.busy = nil }
+        guard let fresh = await findTempFolders() else { return }
+        let idle = Set(fresh.map(\.id))
+        let still = picked.filter { idle.contains($0.id) }
+        let (log, trashed) = await removeEach(still, title: "Temporary Folders")
+        tempFolders = store.ignoreList.keep(fresh)
+        forget(Set(log.done.map(\.path)))
+        finish(log, kind: .files, trashed: trashed)
+        let kept = picked.count - still.count
+        if kept > 0 {
+            store.message = Store.Message(text: "\(Store.counted(kept, "folder")) stayed: in use or changed since the scan.", failed: false)
+        }
     }
 
     /// Clears every junk folder Clean All covers, after a look at the list.
@@ -1689,7 +1746,7 @@ final class Care {
                 let arguments = Array(step.dropFirst())
                 let env = self.store.loginEnv.merging(task.env) { $1 }
                 if task.docker {
-                    return try await Docker.run(step[0], arguments, env: env, runner: runner)
+                    return try await Docker.step(step[0], arguments, env: env, runner: runner)
                 }
                 return try await runner.run(step[0], arguments, env: env)
             }

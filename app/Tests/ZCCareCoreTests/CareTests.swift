@@ -1243,9 +1243,9 @@ private func picture(_ url: URL, side: Int, seed: Int) throws {
 @Test func maintenanceRunsUnaskedOnlyWhatIsSafeAndNotJustTried() {
     let now = Date()
     let tasks = Maintenance.tasks(brew: "/opt/homebrew/bin/brew", docker: "/opt/homebrew/bin/docker", xcode: true)
-    #expect(Maintenance.unattended(tasks, log: ActivityLog(), now: now).map(\.id) == ["launchservices", "brew", "docker"])
+    #expect(Maintenance.unattended(tasks, log: ActivityLog(), now: now).map(\.id) == ["launchservices", "brew", "docker", "dockercache"])
     let tried = ["docker": now.addingTimeInterval(-3600), "brew": now.addingTimeInterval(-90_000)]
-    #expect(Maintenance.unattended(tasks, log: ActivityLog(), tried: tried, now: now).map(\.id) == ["launchservices", "brew"])
+    #expect(Maintenance.unattended(tasks, log: ActivityLog(), tried: tried, now: now).map(\.id) == ["launchservices", "brew", "dockercache"])
 }
 
 @Test func processRunnerStopsWhatOutlivesItsTimeout() async throws {

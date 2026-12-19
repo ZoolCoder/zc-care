@@ -385,3 +385,90 @@ private func age(_ url: URL, days: Double) throws {
     #expect(kept.failures.map(\.reason) == [.protected, .protected])
     #expect(FileManager.default.fileExists(atPath: caches.path))
 }
+
+/// Ages the folder and everything in it, as a run that ended days ago leaves it.
+private func ageAll(_ folder: URL, days: Double = 2) throws {
+    let inside = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+    for url in inside + [folder] { try age(url, days: days) }
+}
+
+private func nobodyUses(_ path: String) -> Bool { false }
+
+@Test func tempFolderIsListedOnlyWhenNothingInsideChangedForADay() throws {
+    let root = try tempDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try write(root.appendingPathComponent("done/shots/before.png"))
+    try write(root.appendingPathComponent("busy/build/out/deep.log"))
+    try ageAll(root.appendingPathComponent("done"))
+    try ageAll(root.appendingPathComponent("busy"))
+    // A run still writing deep inside leaves the folder's own date alone.
+    try write(root.appendingPathComponent("busy/build/out/deep.log"), "new")
+    let found = TempFolders.scratch(root: root.path, inUse: nobodyUses)
+    #expect(found.map(\.name) == ["done"])
+    #expect(found[0].size > 0)
+}
+
+@Test func tempFolderHoldingAGitRepositoryIsNeverListed() throws {
+    let root = try tempDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try write(root.appendingPathComponent("repo/app/.git/HEAD"))
+    try write(root.appendingPathComponent("worktree/app/.git"), "gitdir: /elsewhere")
+    try write(root.appendingPathComponent("export/node_modules/pkg/.git/HEAD"))
+    try write(root.appendingPathComponent("scoped/node_modules/@org/pkg/.git/HEAD"))
+    try write(root.appendingPathComponent("vendored/node_modules/pkg/src/app/.git/HEAD"))
+    try write(root.appendingPathComponent("bare/node_modules/@org/.git/HEAD"))
+    for name in ["repo", "worktree", "export", "scoped", "vendored", "bare"] { try ageAll(root.appendingPathComponent(name)) }
+    #expect(TempFolders.scratch(root: root.path, inUse: nobodyUses).map(\.name).sorted() == ["export", "scoped"])
+}
+
+@Test func tempFolderInUseOrHoldingAPipeIsNotListed() throws {
+    let root = try tempDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try write(root.appendingPathComponent("served/index.html"))
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("db"), withIntermediateDirectories: true)
+    #expect(mkfifo(root.appendingPathComponent("db/.s.PGSQL.5432").path, 0o600) == 0)
+    for name in ["served", "db"] { try ageAll(root.appendingPathComponent(name)) }
+    let served = root.appendingPathComponent("served").path
+    #expect(TempFolders.scratch(root: root.path, inUse: { $0 == served }).isEmpty)
+}
+
+@Test func tempFoldersSkipClaudesOwnLinksAndOtherNames() throws {
+    let root = try tempDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    for name in ["claude", "claude-501", "cc-daemon-501", "go-build123", "scratch", "caf\u{e9}", "back\\slash", "tab\tname"] {
+        try write(root.appendingPathComponent(name + "/f"))
+        try ageAll(root.appendingPathComponent(name))
+    }
+    try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("link").path, withDestinationPath: root.appendingPathComponent("scratch").path)
+    #expect(TempFolders.scratch(root: root.path, inUse: nobodyUses).map(\.name).sorted() == ["go-build123", "scratch"])
+    #expect(TempFolders.goBuild(root: root.path + "/", inUse: nobodyUses).map(\.name) == ["go-build123"])
+}
+
+@Test func tempFolderUseIsReadFromLsofAndPsInEitherSpelling() {
+    let lsof = "p12\nfcwd\nn/private/tmp/served/app\np13\nftxt\nn/private/var/folders/x/T/go-build1/b001/exe/main\n"
+    let inUse = TempFolders.inUse(lsof: lsof, commands: ["node /tmp/dev/server.js --port 3000"])
+    #expect(inUse("/private/tmp/served"))
+    #expect(inUse("/var/folders/x/T/go-build1"))
+    #expect(inUse("/private/tmp/dev"))
+    #expect(!inUse("/private/tmp/serv"))
+    #expect(!inUse("/private/tmp/de"))
+    #expect(!inUse("/private/tmp/idle"))
+}
+
+@Test func listingIsTrustedOnlyFromACompleteRun() {
+    let out = Data("p1\nn/private/tmp/x\n".utf8)
+    #expect(TempFolders.listing(CommandResult(status: 0, stdout: out), accepting: [0, 1]) != nil)
+    #expect(TempFolders.listing(CommandResult(status: 1, stdout: out), accepting: [0, 1]) != nil)
+    #expect(TempFolders.listing(CommandResult(status: 1, stdout: out), accepting: [0]) == nil)
+    #expect(TempFolders.listing(CommandResult(status: 2, stdout: out), accepting: [0, 1]) == nil)
+    // SIGHUP's number is 1 too: a killed lsof may have stopped halfway.
+    #expect(TempFolders.listing(CommandResult(status: 1, stdout: out, exited: false), accepting: [0, 1]) == nil)
+    #expect(TempFolders.listing(CommandResult(status: 0), accepting: [0, 1]) == nil)
+    #expect(TempFolders.listing(nil, accepting: [0, 1]) == nil)
+}
+
+@Test func processRunnerSaysWhenASignalEndedTheRun() async throws {
+    let killed = try await ProcessRunner(timeout: 10).run("/bin/sh", ["-c", "kill -HUP $$"], env: [:])
+    #expect(!killed.exited)
+    #expect(try await ProcessRunner(timeout: 10).run("/bin/sh", ["-c", "exit 1"], env: [:]).exited)
+}

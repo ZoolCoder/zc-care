@@ -213,14 +213,18 @@ private final class Recorder: Runner, @unchecked Sendable {
     var recorded: [(args: [String], env: [String: String])] { lock.withLock { calls } }
 
     private let contexts: String
+    private let refused: String?
 
-    /// `current` is the context in use, with its endpoint.
-    init(current: String = "remote\tssh://prod") {
+    /// `current` is the context in use, with its endpoint. A client that
+    /// does not know the `refused` flag exits 125, as Docker's does.
+    init(current: String = "remote\tssh://prod", refused: String? = nil) {
         contexts = "default\tunix:///var/run/docker.sock\tfalse\ndesktop-linux\tunix:///h/.docker/run/docker.sock\tfalse\n\(current)\ttrue\n"
+        self.refused = refused
     }
 
     func run(_ executable: String, _ args: [String], env: [String: String]) async throws -> CommandResult {
         lock.withLock { calls.append((args, env)) }
+        if let refused, args.contains(refused) { return CommandResult(status: 125, stderr: "unknown flag: \(refused)\n") }
         return args.first == "context" ? CommandResult(status: 0, stdout: Data(contexts.utf8)) : CommandResult(status: 0)
     }
 }
@@ -303,4 +307,41 @@ func trashedRecord(_ original: URL, at inTrash: URL) -> Trashed {
     let record = trashedRecord(root.appendingPathComponent("a.txt"), at: item)
     #expect(Trashed.putBack([record], home: root.path).isEmpty)
     #expect(Trashed.origin(of: record.original) == nil)
+}
+
+@Test func dockerCapsTheBuildCacheDailyAndPrunesTheRestFortnightly() throws {
+    let tasks = Maintenance.tasks(brew: nil, docker: "/d", xcode: false)
+    let cap = try #require(tasks.first { $0.id == "dockercache" })
+    let prune = try #require(tasks.first { $0.id == "docker" })
+    #expect(cap.every == 86400 && cap.unattended && cap.docker)
+    #expect(cap.steps == [["/d", "builder", "prune", "--force", "--max-used-space", "10gb"]])
+    #expect(prune.every == 14 * Maintenance.day)
+    #expect(!prune.steps.contains { $0.contains("builder") })
+    // Due is read from the log by title, so the two must not share one.
+    #expect(cap.title != prune.title)
+    let ranPrune = ActivityLog(entries: [ActivityEntry(date: .now, kind: .maintenance, title: prune.title, bytes: 0)])
+    #expect(Maintenance.due([cap, prune], log: ranPrune).map(\.id) == ["dockercache"])
+}
+
+@Test func dockerCapsTheBuildCacheWhereTheClientKnowsHow() async throws {
+    let recorder = Recorder(current: "colima\tunix:///h/.colima/default/docker.sock")
+    let result = try await Docker.step("docker", Docker.capBuildCache, env: [:], runner: recorder)
+    #expect(result.status == 0)
+    #expect(recorder.recorded.filter { $0.args.first != "context" }.map(\.args) == [["--context", "colima"] + Docker.capBuildCache])
+}
+
+@Test func dockerSkipsTheCapAndSaysWhyWhenTheClientRefusesIt() async throws {
+    let old = Recorder(current: "colima\tunix:///h/.colima/default/docker.sock", refused: "--max-used-space")
+    let result = try await Docker.step("docker", Docker.capBuildCache, env: [:], runner: old)
+    #expect(result.status != 0)
+    #expect(result.stderr == Docker.capRefused)
+    // Nothing but the refused cap ran: the whole cache stays.
+    #expect(old.recorded.filter { $0.args.first != "context" }.map(\.args) == [["--context", "colima"] + Docker.capBuildCache])
+}
+
+@Test func dockerStepFailsWithoutFallbackForAnythingButTheCap() async throws {
+    let down = FakeRunner(outputs: ["--context": CommandResult(status: 1, stderr: "Cannot connect to the Docker daemon")])
+    #expect(try await Docker.step("docker", Docker.capBuildCache, env: [:], runner: down).status == 1)
+    let old = Recorder(refused: "--filter")
+    #expect(try await Docker.step("docker", Docker.pruneDanglingImages + ["--filter", "x"], env: [:], runner: old).status == 125)
 }

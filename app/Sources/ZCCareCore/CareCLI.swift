@@ -4,11 +4,15 @@ public struct CommandResult: Sendable {
     public var status: Int32
     public var stdout: Data
     public var stderr: String
+    /// False when a signal ended it: the status is then the signal's
+    /// number, not an exit code, and the output may be cut short.
+    public var exited = true
 
-    public init(status: Int32, stdout: Data = Data(), stderr: String = "") {
+    public init(status: Int32, stdout: Data = Data(), stderr: String = "", exited: Bool = true) {
         self.status = status
         self.stdout = stdout
         self.stderr = stderr
+        self.exited = exited
     }
 
     public var output: String { String(decoding: stdout, as: UTF8.self) }
@@ -68,7 +72,8 @@ public struct ProcessRunner: Runner {
         outData.finish(within: 2)
         errData.finish(within: 2)
         child.finish(returning: CommandResult(status: p.terminationStatus, stdout: outData.data,
-                                              stderr: String(decoding: errData.data, as: UTF8.self)))
+                                              stderr: String(decoding: errData.data, as: UTF8.self),
+                                              exited: p.terminationReason == .exit))
     }
 }
 
