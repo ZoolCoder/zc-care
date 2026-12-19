@@ -200,17 +200,22 @@ private final class GitRecorder: Runner, @unchecked Sendable {
     private var calls: [[String]] = []
     var recorded: [[String]] { lock.withLock { calls } }
     var results: [String: CommandResult]
+    let top: URL?
+    let gitDir: URL?
 
-    /// `top` is the repository's folder; `tracked` and `new` what it lists
-    /// as tracked and untracked, relative to it.
+    /// `top` is the repository's folder and `gitDir` its git folder, the
+    /// project's own by default; `tracked` and `new` what it lists as
+    /// tracked and untracked, relative to `top`; `worktree` whether its
+    /// config sets core.worktree.
     init(ignored: Int32 = 0, inFolder: String = "", committed: Date = .now.addingTimeInterval(-30 * 86400), head: Int32 = 0,
-         top: URL? = nil, tracked: [String] = [], new: [String] = []) {
-        let top = top?.path ?? "/no/repo"
+         top: URL? = nil, gitDir: URL? = nil, worktree: Bool = false, tracked: [String] = [], new: [String] = []) {
+        self.top = top
+        self.gitDir = gitDir
         let commit = "tree 1\nauthor A <a@b> 1 +0000\ncommitter A <a@b> \(Int(committed.timeIntervalSince1970)) +0100\n\nmessage\n"
         results = ["check-ignore": CommandResult(status: ignored),
                    "ls-files": CommandResult(status: 0, stdout: Data(inFolder.utf8)),
                    "cat-file": CommandResult(status: head, stdout: Data(commit.utf8)),
-                   "rev-parse": CommandResult(status: 0, stdout: Data("\(top)\n\(top)/.git\n".utf8)),
+                   "config": worktree ? CommandResult(status: 0, stdout: Data("..\n".utf8)) : CommandResult(status: 1),
                    "tracked": CommandResult(status: 0, stdout: Data(tracked.map { $0 + "\0" }.joined().utf8)),
                    "new": CommandResult(status: 0, stdout: Data(new.map { $0 + "\0" }.joined().utf8))]
     }
@@ -222,6 +227,10 @@ private final class GitRecorder: Runner, @unchecked Sendable {
         lock.withLock { calls.append(args) }
         // git -C <project> <subcommand> ...
         let command = args.count > 2 ? args[2] : ""
+        if command == "rev-parse" {
+            let top = top?.path ?? args[1], dir = gitDir?.path ?? top + "/.git"
+            return CommandResult(status: 0, stdout: Data("\(top)\n\(dir)\n".utf8))
+        }
         let listing = command == "ls-files" && args.contains(":/")
         return results[listing ? (args.contains("-o") ? "new" : "tracked") : command] ?? CommandResult(status: 128)
     }
@@ -233,7 +242,8 @@ private func flutterProject(in root: URL, days: Double = 30) throws -> URL {
     try write(project.appendingPathComponent("pubspec.yaml"))
     try write(project.appendingPathComponent("lib/main.dart"))
     try write(project.appendingPathComponent("build/out.bin"))
-    for path in ["pubspec.yaml", "lib/main.dart", "lib", "build", ""] { try backdate(project.appendingPathComponent(path), days: days) }
+    try FileManager.default.createDirectory(at: project.appendingPathComponent(".git"), withIntermediateDirectories: true)
+    for path in ["pubspec.yaml", "lib/main.dart", "lib", "build", ".git", ""] { try backdate(project.appendingPathComponent(path), days: days) }
     return project.appendingPathComponent("build")
 }
 
@@ -256,7 +266,22 @@ private func flutterProject(in root: URL, days: Double = 30) throws -> URL {
     let git = GitRecorder()
     let found = await BuildOutputs.idle([build], git: git.git)
     #expect(found.map(\.url) == [build])
-    #expect(git.recorded.first == ["-C", build.deletingLastPathComponent().path, "check-ignore", "-q", "--", "build"])
+    #expect(git.recorded.first == ["-C", build.deletingLastPathComponent().path, "rev-parse", "--show-toplevel", "--absolute-git-dir"])
+    #expect(git.recorded.contains(["-C", build.deletingLastPathComponent().path, "check-ignore", "-q", "--", "build"]))
+}
+
+@Test func buildOutputStaysWhenTheRepositoryIsNotTheProjectsOwn() async throws {
+    let root = try tempDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let build = try flutterProject(in: root)
+    let elsewhere = root.appendingPathComponent("elsewhere.git")
+    try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+    // Inside another repository's work tree; its git folder outside, as a
+    // worktree's or a submodule's; a work tree its config moves.
+    for git in [GitRecorder(top: root), GitRecorder(gitDir: elsewhere), GitRecorder(worktree: true)] {
+        #expect(await BuildOutputs.idle([build], git: git.git).isEmpty)
+        #expect(!git.recorded.contains { $0.contains("check-ignore") })
+    }
 }
 
 @Test func buildOutputStaysWhenGitTracksOrDoesNotIgnoreIt() async throws {
@@ -280,16 +305,18 @@ private func flutterProject(in root: URL, days: Double = 30) throws -> URL {
     for path in ["lib/src/features/a", "lib/src/features", "lib/src", "lib"] {
         try backdate(root.appendingPathComponent("app/" + path), days: 30)
     }
-    #expect(await BuildOutputs.idle([build], git: GitRecorder(top: root).git).map(\.url) == [build])
-    let edited = GitRecorder(top: root, tracked: ["app/lib/src/features/a/b.dart"])
+    #expect(await BuildOutputs.idle([build], git: GitRecorder().git).map(\.url) == [build])
+    let edited = GitRecorder(tracked: ["lib/src/features/a/b.dart"])
     #expect(await BuildOutputs.idle([build], git: edited.git).isEmpty)
-    let deleted = GitRecorder(top: root, tracked: ["app/gone.dart"])
+    let deleted = GitRecorder(tracked: ["gone.dart"])
     #expect(await BuildOutputs.idle([build], git: deleted.git).isEmpty)
     // A pull or a switch rewrites the index.
-    try write(root.appendingPathComponent(".git/index"))
-    #expect(await BuildOutputs.idle([build], git: GitRecorder(top: root).git).isEmpty)
+    let index = root.appendingPathComponent("app/.git/index")
+    try write(index)
+    try backdate(root.appendingPathComponent("app/.git"), days: 30)
+    #expect(await BuildOutputs.idle([build], git: GitRecorder().git).isEmpty)
     try backdate(deep, days: 20)
-    try backdate(root.appendingPathComponent(".git/index"), days: 20)
+    try backdate(index, days: 20)
     #expect(await BuildOutputs.idle([build], git: edited.git).map(\.url) == [build])
 }
 

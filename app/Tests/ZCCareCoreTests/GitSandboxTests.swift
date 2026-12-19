@@ -81,25 +81,99 @@ private func hostileRepository(in root: URL, git program: String, payload: URL) 
     defer { try? FileManager.default.removeItem(at: root) }
     let marker = root.appendingPathComponent("ran")
     let payload = root.appendingPathComponent("payload.sh")
-    try Data("#!/bin/sh\necho ran >> '\(marker.path)'\n".utf8).write(to: payload)
+    // Printing passes the sandbox, so output that never shows means the payload never started,
+    // not that its write was refused.
+    let sentinel = "ZCCARE-PAYLOAD-RAN"
+    try Data("#!/bin/sh\necho \(sentinel)\necho \(sentinel) >&2\necho ran >> '\(marker.path)'\n".utf8).write(to: payload)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: payload.path)
-    // The payload works: a run that leaves no marker proves the check, not a broken script.
-    _ = try await ProcessRunner(timeout: 10).run(payload.path, [], env: [:])
+    // The payload works: a run that leaves no trace proves the check, not a broken script.
+    #expect(try await ProcessRunner(timeout: 10).run(payload.path, [], env: [:]).output.contains(sentinel))
     #expect(FileManager.default.fileExists(atPath: marker.path))
     try FileManager.default.removeItem(at: marker)
 
     let build = try await hostileRepository(in: root, git: program, payload: payload)
-    let git = Git(program: program, home: root.path, runner: ProcessRunner(timeout: 30))
+    let runs = Outputs()
+    let git = Git(program: program, home: root.path, runner: runs)
     // Idle, so every git command of the check ran: a check that gave up early would prove nothing.
     #expect(await BuildOutputs.idle([build], git: git).map(\.url.lastPathComponent) == ["build"])
+    // The settings turned off, git never even tried to start the payload.
+    #expect(!runs.all.isEmpty && runs.all.allSatisfy { !$0.contains(sentinel) && !$0.contains("cannot fork") })
     #expect(!FileManager.default.fileExists(atPath: marker.path))
 
-    // Commands that run the payload even with the settings turned off: only the sandbox stops them.
+    // Commands that start the payload even with the settings turned off: the sandbox refuses the start.
     let repo = ["-C", build.deletingLastPathComponent().path]
-    _ = try await git.run(repo + ["ls-files", "-m"])
-    _ = try await git.run(repo + ["log", "-1", "--show-signature"])
-    _ = try await git.run(repo + ["-c", "core.fsmonitor=" + payload.path, "status"])
+    // log --show-signature would be refused earlier, at the file it writes the signature to.
+    for args in [["ls-files", "-m"], ["-c", "core.fsmonitor=" + payload.path, "status"], ["-c", "alias.zc=!" + payload.path, "zc"]] {
+        let r = try await git.run(repo + args)
+        #expect(r.stderr.contains("cannot fork"), "\(args): \(r.stderr)")
+        #expect(!r.output.contains(sentinel) && !r.stderr.contains(sentinel), "\(args)")
+    }
     #expect(!FileManager.default.fileExists(atPath: marker.path))
+}
+
+/// Runs programs for real and keeps what each printed.
+private final class Outputs: Runner, @unchecked Sendable {
+    private let lock = NSLock()
+    private var printed: [String] = []
+    var all: [String] { lock.withLock { printed } }
+
+    func run(_ executable: String, _ args: [String], env: [String: String]) async throws -> CommandResult {
+        let r = try await ProcessRunner(timeout: 30).run(executable, args, env: env)
+        lock.withLock { printed.append(r.output + r.stderr) }
+        return r
+    }
+}
+
+/// Times out every run, as git waiting on a pipe would.
+private final class Stalling: Runner, @unchecked Sendable {
+    private let lock = NSLock()
+    private var runs = 0
+    var started: Int { lock.withLock { runs } }
+
+    func run(_ executable: String, _ args: [String], env: [String: String]) async throws -> CommandResult {
+        lock.withLock { runs += 1 }
+        throw CLIError(message: "git did not finish in 5 seconds", timedOut: true)
+    }
+}
+
+@Test func afterAFewStalledRunsGitIsNotStartedAgain() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("zccare-stall-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    var builds: [URL] = []
+    for i in 0..<6 {
+        let project = root.appendingPathComponent("p\(i)")
+        try FileManager.default.createDirectory(at: project.appendingPathComponent("build"), withIntermediateDirectories: true)
+        try Data("name: p\n".utf8).write(to: project.appendingPathComponent("pubspec.yaml"))
+        try backdateAll(project, days: 30)
+        builds.append(project.appendingPathComponent("build"))
+    }
+    let stalling = Stalling()
+    #expect(await BuildOutputs.idle(builds, git: Git(program: "/git", home: "/h", runner: stalling)).isEmpty)
+    #expect(stalling.started == Git.stallLimit)
+}
+
+@Test func onlyHomebrewsGitOrTheDeveloperFoldersRootOwnedOneIsUsed() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("zccare-locate-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    // A git the user's programs could have written, on the PATH and in a developer folder.
+    let planted = root.appendingPathComponent("usr/bin/git")
+    try FileManager.default.createDirectory(at: planted.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("#!/bin/sh\n".utf8).write(to: planted)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: planted.path)
+    let noTools = ScriptRunner(outputs: [:])
+    #expect(await Git.locate(onPath: planted.path, runner: noTools) == nil)
+    let plantedTools = ScriptRunner(outputs: ["xcode-select -p": ok(root.path + "\n")])
+    #expect(await Git.locate(onPath: planted.path, runner: plantedTools) == nil)
+    #expect(Git.developerGit(root.path) == nil)
+
+    let developer = "/Library/Developer/CommandLineTools"
+    if let tools = Git.developerGit(developer) {
+        let installed = ScriptRunner(outputs: ["xcode-select -p": ok(developer + "\n")])
+        #expect(await Git.locate(onPath: planted.path, runner: installed) == tools)
+    }
+    if let brew = Git.realPath("/opt/homebrew/bin/git") {
+        #expect(await Git.locate(onPath: "/opt/homebrew/bin/git", runner: noTools) == brew)
+    }
 }
 
 @Test func committerDateIsReadFromTheCommitHeader() {

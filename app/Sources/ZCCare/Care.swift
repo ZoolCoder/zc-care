@@ -886,7 +886,8 @@ final class Care {
 
     /// Build output of idle projects that no running command points into.
     private func findBuildOutputs(_ folders: [URL]? = nil) async -> [LargeFile] {
-        guard let git = await store.git(timeout: 30) else { return [] }
+        // A few seconds: a plain repository answers at once, and a hostile one can make git wait.
+        guard let git = await store.git(timeout: 5) else { return [] }
         let roots = ProjectDependencies.roots(home: NSHomeDirectory())
         let found = await Task.detached(priority: .utility) {
             await BuildOutputs.idle(folders ?? BuildOutputs.candidates(roots: roots), git: git)

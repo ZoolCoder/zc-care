@@ -239,15 +239,22 @@ public enum BuildOutputs {
     /// repository shows no work since `cutoff`: no commit, and no change
     /// to a file it tracks or would track, however deep, nor to its index.
     /// Any answer git cannot give, outside a repository or before its
-    /// first commit, is a no.
+    /// first commit, is a no, and so is a project that is not a repository
+    /// of its own: one inside another's work tree, one whose .git leads
+    /// elsewhere, as a worktree's or a submodule's does, or one whose
+    /// config moves the work tree. What git then reads is not the project.
     static func untracked(_ folder: URL, git: Git, cutoff: Date) async -> Bool {
-        let project = ["-C", folder.deletingLastPathComponent().path]
-        guard await git.output(project + ["check-ignore", "-q", "--", folder.lastPathComponent]) != nil,
+        let path = folder.deletingLastPathComponent().path
+        let project = ["-C", path]
+        guard let real = Git.realPath(path),
+              let dirs = await git.output(project + ["rev-parse", "--show-toplevel", "--absolute-git-dir"]),
+              case let lines = dirs.output.split(separator: "\n").map(String.init), lines.count == 2,
+              Git.realPath(lines[0]) == real, Git.realPath(lines[1])?.hasPrefix(real + "/") == true,
+              (try? await git.run(project + ["config", "--get", "core.worktree"]))?.status == 1,
+              await git.output(project + ["check-ignore", "-q", "--", folder.lastPathComponent]) != nil,
               let tracked = await git.output(project + ["ls-files", "--", folder.lastPathComponent]), tracked.stdout.isEmpty,
               let head = await git.output(project + ["cat-file", "commit", "HEAD"]),
               let committed = committerDate(head.output), committed < cutoff,
-              let dirs = await git.output(project + ["rev-parse", "--show-toplevel", "--absolute-git-dir"]),
-              case let lines = dirs.output.split(separator: "\n").map(String.init), lines.count == 2,
               let all = await git.output(project + ["ls-files", "-z", "--full-name", ":/"]),
               let new = await git.output(project + ["ls-files", "-o", "--exclude-standard", "-z", "--full-name", ":/"]) else { return false }
         // A checkout or a pull rewrites the index; HEAD moves with a switch.

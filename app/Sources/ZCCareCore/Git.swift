@@ -13,12 +13,19 @@ public struct Git: Sendable {
     public var program: String
     public var home: String
     var runner: any Runner
+    /// Shared by the copies of one Git, such as one scan's.
+    private let stalls = Stalls()
 
     public init(program: String, home: String, runner: any Runner) {
         self.program = program
         self.home = home
         self.runner = runner
     }
+
+    /// Runs that ran out of time after which git is not started again: a
+    /// repository's config can name a pipe git then waits on for ever, and
+    /// a scan of many such would never end.
+    static let stallLimit = 3
 
     static let sandbox = "/usr/bin/sandbox-exec"
 
@@ -29,9 +36,10 @@ public struct Git: Sendable {
         "-c", "core.untrackedCache=false", "-c", "protocol.allow=never",
     ]
 
-    /// Starting a program, git's own helpers included, writing a file and
-    /// the network are refused; reads are not. Only the files passed as
-    /// W0, W1 and so on may be written.
+    /// Starting a program, git's own helpers included, writing a file, the
+    /// network, and asking another process to act are refused; reads are
+    /// not. git needs no Mach service for these commands, so none is
+    /// allowed. Only the files passed as W0, W1 and so on may be written.
     static func profile(writable count: Int) -> String {
         let files = (0..<count).map { #" (literal (param "W\#($0)"))"# }.joined()
         return """
@@ -41,6 +49,9 @@ public struct Git: Sendable {
         (deny process-fork)
         (deny process-exec*)
         (allow process-exec* (literal (param "GIT")))
+        (deny mach-lookup)
+        (deny appleevent-send)
+        (deny lsopen)
         (deny file-write*)
         (allow file-write* (literal "/dev/null")\(files))
         """
@@ -55,9 +66,15 @@ public struct Git: Sendable {
 
     /// Runs git with `args`, allowed to write only the `writing` files.
     public func run(_ args: [String], writing: [String] = []) async throws -> CommandResult {
+        guard stalls.count < Self.stallLimit else { throw CLIError(message: "git stopped answering", timedOut: true) }
         var sandboxed = ["-p", Self.profile(writable: writing.count), "-D", "GIT=" + program]
         for (i, file) in writing.enumerated() { sandboxed += ["-D", "W\(i)=" + file] }
-        return try await runner.run(Self.sandbox, sandboxed + [program] + Self.hardening + args, env: environment)
+        do {
+            return try await runner.run(Self.sandbox, sandboxed + [program] + Self.hardening + args, env: environment)
+        } catch let error as CLIError where error.timedOut {
+            stalls.add()
+            throw error
+        }
     }
 
     /// The output of a run that exited 0, nil for any other.
@@ -66,17 +83,30 @@ public struct Git: Sendable {
         return r?.status == 0 ? r : nil
     }
 
-    /// The real git behind `path`, as found on the login PATH. /usr/bin/git
-    /// only hands over to the git of the developer folder xcode-select
-    /// names, and would start xcrun, so that one is taken instead. Nil when
-    /// there is none: without the command line tools /usr/bin/git asks to
-    /// install them.
+    /// Where a git installed by Homebrew lives, links resolved.
+    static let homebrew = ["/opt/homebrew/Cellar/", "/usr/local/Cellar/", "/opt/homebrew/opt/"]
+
+    /// The real git behind `path`, as found on the login PATH, when
+    /// Homebrew installed it. Any other, such as one in ~/.local/bin that
+    /// anything run as the user could have put there, gives way to the git
+    /// of the developer folder xcode-select names. /usr/bin/git only hands
+    /// over to that one, through xcrun. Nil when there is none: without the
+    /// command line tools /usr/bin/git asks to install them.
     public static func locate(onPath path: String, runner: any Runner) async -> String? {
-        guard let real = realPath(path) else { return nil }
-        guard real == "/usr/bin/git" else { return FileManager.default.isExecutableFile(atPath: real) ? real : nil }
+        if let real = realPath(path), homebrew.contains(where: real.hasPrefix), FileManager.default.isExecutableFile(atPath: real) {
+            return real
+        }
         guard let r = try? await runner.run("/usr/bin/xcode-select", ["-p"], env: ["PATH": "/usr/bin:/bin"]), r.status == 0 else { return nil }
-        let developer = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard developer.hasPrefix("/"), let found = realPath(developer + "/usr/bin/git"), found != "/usr/bin/git",
+        return developerGit(r.output.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// The git in a developer folder, as installed: owned by root, so not
+    /// one the user's programs could have swapped.
+    static func developerGit(_ developer: String) -> String? {
+        guard developer.hasPrefix("/"), let folder = realPath(developer), let found = realPath(folder + "/usr/bin/git"),
+              found.hasPrefix(folder + "/") else { return nil }
+        var info = stat()
+        guard lstat(found, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == 0,
               FileManager.default.isExecutableFile(atPath: found) else { return nil }
         return found
     }
@@ -99,4 +129,14 @@ public struct Git: Sendable {
         defer { free(resolved) }
         return String(cString: resolved)
     }
+}
+
+/// A count shared across copies, safe from any thread.
+private final class Stalls: @unchecked Sendable {
+    private let lock = NSLock()
+    private var runs = 0
+
+    var count: Int { lock.withLock { runs } }
+
+    func add() { lock.withLock { runs += 1 } }
 }
