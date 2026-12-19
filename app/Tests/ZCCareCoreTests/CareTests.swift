@@ -994,9 +994,10 @@ private func picture(_ url: URL, side: Int, seed: Int) throws {
     let now = Date(timeIntervalSince1970: 0)
     #expect(watch.alerts(for: v, now: now).map(\.id) == ["vitals disk"])
     #expect(watch.alerts(for: v, now: now.addingTimeInterval(3600)).isEmpty)
-    #expect(watch.alerts(for: v, now: now.addingTimeInterval(7 * 3600)).map(\.id) == ["vitals disk"])
+    #expect(watch.alerts(for: v, now: now.addingTimeInterval(7 * 3600)).isEmpty)
+    #expect(watch.alerts(for: v, now: now.addingTimeInterval(13 * 3600)).map(\.id) == ["vitals disk"])
     v.disk?.available = 100_000_000_000
-    #expect(watch.alerts(for: v, now: now.addingTimeInterval(14 * 3600)).isEmpty)
+    #expect(watch.alerts(for: v, now: now.addingTimeInterval(26 * 3600)).isEmpty)
 }
 
 @Test func vitalsWatchWarnsMoreOftenWhenTheDiskIsNearlyFull() {
@@ -1048,7 +1049,7 @@ private func picture(_ url: URL, side: Int, seed: Int) throws {
     var watch = VitalsWatch()
     var v = Vitals()
     let now = Date(timeIntervalSince1970: 0)
-    v.disk = Disk(name: "Macintosh HD", total: 500_000_000_000, available: 30_000_000_000)
+    v.disk = Disk(name: "Macintosh HD", total: 250_000_000_000, available: 30_000_000_000)
     #expect(watch.alerts(for: v, now: now).isEmpty)
     v.disk?.available = 2_000_000_000
     #expect(watch.alerts(for: v, now: now.addingTimeInterval(60)).map(\.id) == ["vitals disk critical"])

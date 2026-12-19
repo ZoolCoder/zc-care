@@ -66,8 +66,9 @@ public enum ProjectDependencies {
         folders.filter { AIClutter.used($0.url.deletingLastPathComponent(), by: commands) }
     }
 
-    /// Calls `hit` for each dependency folder, and does not go into one.
-    static func walk(_ folder: URL, depth: Int, hit: (URL) -> Void) {
+    /// Calls `hit` for each folder of the kinds, dependency folders by
+    /// default, and does not go into one.
+    static func walk(_ folder: URL, depth: Int, kinds: [String: [String]] = kinds, hit: (URL) -> Void) {
         guard depth > 0 else { return }
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]
         let children = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? []
@@ -83,7 +84,7 @@ public enum ProjectDependencies {
                 continue
             }
             guard !name.hasPrefix(".") else { continue }
-            walk(child, depth: depth - 1, hit: hit)
+            walk(child, depth: depth - 1, kinds: kinds, hit: hit)
         }
     }
 
@@ -121,6 +122,83 @@ public enum ProjectDependencies {
             newest = max(newest, (try? url.resourceValues(forKeys: keys))?.contentModificationDate ?? .distantPast)
         }
         return newest
+    }
+}
+
+/// Build output git ignores in a project: Flutter's and Gradle's build
+/// folders, Dart's tool folder and Cargo's target. The next build makes it
+/// again without a download, so a project idle for two weeks may lose it.
+public enum BuildOutputs {
+    /// Each kind and the files beside it, one of which proves it is one.
+    static let kinds: [String: [String]] = [
+        "build": ["../pubspec.yaml", "../build.gradle", "../build.gradle.kts"],
+        ".dart_tool": ["../pubspec.yaml"],
+        "target": ["../Cargo.toml"],
+    ]
+    static let idleDays = 14
+
+    /// Every build output folder under the roots. The walk stops at
+    /// dependency folders too: packages in node_modules have build folders.
+    public static func candidates(roots: [URL], depth: Int = 6) -> [URL] {
+        let stops = ProjectDependencies.kinds.merging(kinds) { $0 + $1 }
+        var found: [URL] = []
+        for root in roots {
+            ProjectDependencies.walk(root, depth: depth, kinds: stops) { folder in
+                if isOutput(folder) { found.append(folder) }
+            }
+        }
+        return found
+    }
+
+    static func isOutput(_ folder: URL) -> Bool {
+        (kinds[folder.lastPathComponent] ?? []).contains {
+            FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path)
+        }
+    }
+
+    /// The folders whose project nothing changed in for two weeks, read
+    /// first as it is cheap, and that `untracked` clears, biggest first.
+    public static func idle(_ folders: [URL], git: String, env: [String: String], runner: any Runner,
+                            now: Date = .now) async -> [LargeFile] {
+        let cutoff = now.addingTimeInterval(-Double(idleDays) * 86400)
+        var found: [LargeFile] = []
+        for folder in folders where isOutput(folder) {
+            let touched = ProjectDependencies.lastTouched(project: folder.deletingLastPathComponent(), skipping: folder.lastPathComponent)
+            guard touched < cutoff, await untracked(folder, git: git, env: env, runner: runner, cutoff: cutoff) else { continue }
+            found.append(LargeFile(url: folder, size: DiskUsage.allocated(folder), modified: touched))
+        }
+        return found.sorted { $0.size > $1.size }
+    }
+
+    /// Whether git ignores the folder and tracks no file in it, and the
+    /// repository shows no work since `cutoff`: no commit, and no change
+    /// to a file it tracks or would track, however deep, nor to its index.
+    /// Any answer git cannot give, outside a repository or before its
+    /// first commit, is a no.
+    static func untracked(_ folder: URL, git: String, env: [String: String], runner: any Runner, cutoff: Date) async -> Bool {
+        let project = folder.deletingLastPathComponent().path
+        var env = env
+        env["GIT_OPTIONAL_LOCKS"] = "0"
+        func run(_ args: [String]) async -> CommandResult? {
+            let r = try? await runner.run(git, ["-C", project] + args, env: env)
+            return r?.status == 0 ? r : nil
+        }
+        guard await run(["check-ignore", "-q", "--", folder.lastPathComponent]) != nil,
+              let tracked = await run(["ls-files", "--", folder.lastPathComponent]), tracked.stdout.isEmpty,
+              let log = await run(["log", "-1", "--format=%ct"]),
+              let seconds = TimeInterval(log.output.trimmingCharacters(in: .whitespacesAndNewlines)),
+              Date(timeIntervalSince1970: seconds) < cutoff,
+              let dirs = await run(["rev-parse", "--show-toplevel", "--absolute-git-dir"]),
+              case let lines = dirs.output.split(separator: "\n").map(String.init), lines.count == 2,
+              let changed = await run(["ls-files", "-m", "-o", "--exclude-standard", "-z", "--full-name", ":/"]) else { return false }
+        // A checkout or a pull rewrites the index; HEAD moves with a switch.
+        let marks = ["index", "HEAD"].map { lines[1] + "/" + $0 }
+            .filter { FileManager.default.fileExists(atPath: $0) }
+        // A file deleted but not committed cannot be dated, so it counts as new.
+        let paths = changed.output.split(separator: "\0").map { lines[0] + "/" + $0 }
+        return (marks + paths).allSatisfy { path in
+            ((try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date).map { $0 < cutoff } ?? false
+        }
     }
 }
 

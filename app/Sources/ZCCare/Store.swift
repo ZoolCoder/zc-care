@@ -136,6 +136,9 @@ final class Store {
     var ignoreListChanged: (() -> Void)?
     /// Set by Care, whose lists are stale once files come back.
     var putBackDone: (() -> Void)?
+    /// Set by Care, which holds Space Lens's scans: what grew lately, for
+    /// the low-space alert to name.
+    var spaceGrowth: (() -> (growers: [Grower], since: Date)?)?
 
     init() {
         ignored = Set(UserDefaults.standard.stringArray(forKey: Keys.ignored) ?? [])
@@ -244,9 +247,14 @@ final class Store {
                 if notifies, vitalsAlerts {
                     let vitals = await monitor.watchSample(battery: check % 60 == 0, trash: check % 30 == 0,
                                                              devices: check % 10 == 0, apps: true)
-                    let alerts = watch.alerts(for: vitals)
+                    let posted = watch.posted
+                    let alerts = watch.alerts(for: vitals).map { alert in
+                        guard alert.id == "vitals disk", let growth = spaceGrowth?() else { return alert }
+                        return VitalsWatch.naming(growth.growers, since: growth.since, in: alert, home: NSHomeDirectory())
+                    }
                     notifier.post(alerts)
-                    if !alerts.isEmpty { Self.save(watch.posted, Keys.vitalsPosted) }
+                    // Also when a recovery re-arms the low-space alert.
+                    if watch.posted != posted { Self.save(watch.posted, Keys.vitalsPosted) }
                 }
                 if notifies, leftoverAlerts {
                     if check % 5 == 0 { await watchLeftovers() }

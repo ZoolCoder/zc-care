@@ -7,6 +7,7 @@ import ZCCareCore
 struct DeveloperView: View {
     @Bindable var care: Care
     @State private var picked: Set<String> = []
+    @State private var pickedOutputs: Set<String> = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,21 +22,7 @@ struct DeveloperView: View {
                                 .foregroundStyle(.secondary).padding(10)
                         }
                         ForEach(care.dependencies) { dep in
-                            HStack(spacing: 10) {
-                                PickBox(id: dep.id, picked: $picked)
-                                CareRow(icon: SymbolTile(symbol: "shippingbox.fill", colors: Tint.orange, size: 32),
-                                    title: dep.url.deletingLastPathComponent().lastPathComponent + "/" + dep.name,
-                                    detail: (dep.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
-                                        + " · project changed " + relativeDate(dep.modified),
-                                    value: Store.bytes(dep.size)) {
-                                    Button { NSWorkspace.shared.activateFileViewerSelecting([dep.url]) } label: {
-                                        Image(systemName: "magnifyingglass").accessibilityLabel("Show in Finder")
-                                    }
-                                    .controlSize(.small)
-                                    .help("Show in Finder")
-                                }
-                            }
-                            .padding(.leading, 8)
+                            projectFolder(dep, symbol: "shippingbox.fill", picked: $picked)
                         }
                         if !care.dependencies.isEmpty {
                             PickBar(store: care.store, ids: care.dependencies.map(\.id), picked: $picked,
@@ -45,6 +32,7 @@ struct DeveloperView: View {
                             }
                         }
                     }
+                    if !care.buildOutputs.isEmpty { buildOutputs }
                     SharedCopiesSection(care: care)
                     if !care.staleBuilds.isEmpty { staleBuilds }
                     if !care.activeBuilds.isEmpty { activeBuilds }
@@ -83,6 +71,38 @@ struct DeveloperView: View {
                 }
                 .padding(.horizontal, 28)
                 .padding(.bottom, 70)
+            }
+        }
+    }
+
+    /// A folder in a project, named with the project, to pick for removal.
+    private func projectFolder(_ folder: LargeFile, symbol: String, picked: Binding<Set<String>>) -> some View {
+        HStack(spacing: 10) {
+            PickBox(id: folder.id, picked: picked)
+            CareRow(icon: SymbolTile(symbol: symbol, colors: Tint.orange, size: 32),
+                title: folder.url.deletingLastPathComponent().lastPathComponent + "/" + folder.name,
+                detail: (folder.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
+                    + " · project changed " + relativeDate(folder.modified),
+                value: Store.bytes(folder.size)) {
+                Button { NSWorkspace.shared.activateFileViewerSelecting([folder.url]) } label: {
+                    Image(systemName: "magnifyingglass").accessibilityLabel("Show in Finder")
+                }
+                .controlSize(.small)
+                .help("Show in Finder")
+            }
+        }
+        .padding(.leading, 8)
+    }
+
+    private var buildOutputs: some View {
+        CareSection("Build Output of Idle Projects") {
+            ForEach(care.buildOutputs) { folder in
+                projectFolder(folder, symbol: "hammer.circle.fill", picked: $pickedOutputs)
+            }
+            PickBar(store: care.store, ids: care.buildOutputs.map(\.id), picked: $pickedOutputs,
+                    size: care.buildOutputs.filter { pickedOutputs.contains($0.id) }.reduce(0) { $0 + $1.size },
+                    note: "Flutter, Gradle and Cargo output git ignores, in projects with no commit or change for 14 days; the next build makes it again.") {
+                Task { await care.trashBuildOutputs(care.buildOutputs.filter { pickedOutputs.contains($0.id) }) }
             }
         }
     }
@@ -205,7 +225,7 @@ struct DeveloperView: View {
     private var subtitle: String {
         let total = care.developer + care.xcodeSpots.reduce(0) { $0 + $1.size }
             + (care.docker ?? []).reduce(0) { $0 + $1.size }
-        return total > 0 ? "\(Store.bytes(total)) in Xcode, Docker, idle project dependencies and local AI models"
-            : "Xcode, Docker, idle project dependencies and local AI models"
+        return total > 0 ? "\(Store.bytes(total)) in Xcode, Docker, idle projects and local AI models"
+            : "Xcode, Docker, idle projects and local AI models"
     }
 }

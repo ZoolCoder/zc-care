@@ -76,8 +76,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.message = Store.Message(text: "The ⌃⌥Z shortcut is taken by another app (error \(status)).", failed: true)
     }
 
-    /// A clicked alert opens where its fix is: a full disk Cleanup, the
-    /// other vitals their tile in the panel.
+    /// A clicked alert opens where its fix is: a full disk Cleanup, or
+    /// Space Lens when the alert named what grew, the other vitals their
+    /// tile in the panel.
     private func openAlert(_ id: String) {
         switch id {
         case _ where ZCCareCore.Alert.summed(id) != nil:
@@ -90,6 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let first = ids.first { openAlert(first) } else { window.show() }
         case _ where id.hasPrefix("care"): care.show()
         case "vitals disk", "vitals trash": care.show(.cleanup)
+        case "vitals disk growth": care.show(.spaceLens)
         case "vitals disk critical", "vitals disk falling": care.show(.developer)
         case _ where id.hasPrefix("leftovers "):
             care.care.removedIDs.insert(String(id.dropFirst("leftovers ".count)))

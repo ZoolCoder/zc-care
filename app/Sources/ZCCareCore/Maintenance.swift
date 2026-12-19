@@ -23,14 +23,16 @@ public struct MaintenanceTask: Sendable, Equatable, Identifiable {
     /// Before the steps, Launch Services forgets the apps that are gone or
     /// that builds, caches and the Trash left.
     public var unregistersJunk = false
+    /// Instead of steps, removes the old versions this cache keeps.
+    public var prunes: CachePrune?
 }
 
 public enum Maintenance {
     static let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
     /// Every task this Mac can run: Homebrew, Docker and Xcode ones only
-    /// when the tool is there.
-    public static func tasks(brew: String?, docker: String?, xcode: Bool) -> [MaintenanceTask] {
+    /// when the tool is there, and a cache's pruning only when it is in `caches`.
+    public static func tasks(brew: String?, docker: String?, xcode: Bool, caches: [CachePrune] = []) -> [MaintenanceTask] {
         var tasks = [
             MaintenanceTask(id: "ram", title: "Free Up RAM", detail: "Purges the disk cache from memory.",
                             symbol: "memorychip.fill", steps: [["/usr/sbin/purge"]], admin: true),
@@ -88,6 +90,19 @@ public enum Maintenance {
                                          detail: "Prunes the oldest unused build cache until at most 10 GB of it is left.",
                                          symbol: "square.stack.3d.down.right.fill", steps: [[docker] + Docker.capBuildCache],
                                          docker: true, every: day))
+        }
+        // Weekly: a version goes only after a month unused, so more often
+        // would find nothing new.
+        if caches.contains(.goToolchains) {
+            tasks.append(MaintenanceTask(id: "gotoolchains", title: "Remove Old Go Toolchains",
+                                         detail: "Toolchains Go fetched that are not the newest patch of their version and have not run for a month.",
+                                         symbol: "chevron.left.forwardslash.chevron.right", steps: [], every: 7 * day,
+                                         prunes: .goToolchains))
+        }
+        if caches.contains(.browsers) {
+            tasks.append(MaintenanceTask(id: "testbrowsers", title: "Remove Old Test Browsers",
+                                         detail: "Playwright and Puppeteer browsers replaced by a newer build that have not run for a month; the newest of each stays.",
+                                         symbol: "globe", steps: [], every: 7 * day, prunes: .browsers))
         }
         return tasks
     }

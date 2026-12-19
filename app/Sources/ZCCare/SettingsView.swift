@@ -125,6 +125,8 @@ struct SettingsView: View {
                 Group {
                     Stepper("Free disk space under \(store.vitalLimits.diskFreeGB) GB",
                             value: $store.vitalLimits.diskFreeGB, in: 5...200, step: 5)
+                    Stepper("or under \(store.vitalLimits.diskFreePercent)% of the disk",
+                            value: $store.vitalLimits.diskFreePercent, in: 0...30, step: 1)
                     Stepper("Memory pressure from \(store.vitalLimits.memoryPressure)%",
                             value: $store.vitalLimits.memoryPressure, in: 50...95, step: 5)
                     Stepper("CPU from \(store.vitalLimits.cpuTemp) °C",

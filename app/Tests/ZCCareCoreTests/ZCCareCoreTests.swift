@@ -447,7 +447,8 @@ struct EchoEnvRunner: Runner {
     var v = Vitals()
     v.disk = Disk(name: "Macintosh HD", total: 500_000_000_000, available: 10_000_000_000)
     #expect(watch.alerts(for: v, now: now).isEmpty)
-    #expect(watch.alerts(for: v, now: now.addingTimeInterval(6 * 3600)).map(\.id) == ["vitals disk"])
+    #expect(watch.alerts(for: v, now: now.addingTimeInterval(6 * 3600)).isEmpty)
+    #expect(watch.alerts(for: v, now: now.addingTimeInterval(12 * 3600)).map(\.id) == ["vitals disk"])
 }
 
 @Test func overwritesAndScriptsCountAsDeleting() throws {

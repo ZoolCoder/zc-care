@@ -2,7 +2,10 @@ import Foundation
 
 /// Where the vitals alerts fire, as Settings sets them.
 public struct VitalLimits: Codable, Sendable, Equatable {
-    public var diskFreeGB = 20
+    /// Free space warns under this many GB or this share of the disk,
+    /// whichever is more.
+    public var diskFreeGB = 30
+    public var diskFreePercent = 10
     public var memoryPressure = 80
     public var cpuTemp = 95
     public var batteryCapacity = 80
@@ -20,6 +23,7 @@ public struct VitalLimits: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         diskFreeGB = try c.decodeIfPresent(Int.self, forKey: .diskFreeGB) ?? diskFreeGB
+        diskFreePercent = try c.decodeIfPresent(Int.self, forKey: .diskFreePercent) ?? diskFreePercent
         memoryPressure = try c.decodeIfPresent(Int.self, forKey: .memoryPressure) ?? memoryPressure
         cpuTemp = try c.decodeIfPresent(Int.self, forKey: .cpuTemp) ?? cpuTemp
         batteryCapacity = try c.decodeIfPresent(Int.self, forKey: .batteryCapacity) ?? batteryCapacity
@@ -27,6 +31,11 @@ public struct VitalLimits: Codable, Sendable, Equatable {
         deviceBattery = try c.decodeIfPresent(Int.self, forKey: .deviceBattery) ?? deviceBattery
         appCPU = try c.decodeIfPresent(Int.self, forKey: .appCPU) ?? appCPU
         appMemoryGB = try c.decodeIfPresent(Int.self, forKey: .appMemoryGB) ?? appMemoryGB
+    }
+
+    /// The free space under which a disk of this size warns.
+    public func diskFree(total: Int64) -> Int64 {
+        max(Int64(diskFreeGB) * 1_000_000_000, total / 100 * Int64(diskFreePercent))
     }
 }
 
@@ -44,7 +53,7 @@ public struct VitalsWatch: Sendable {
     /// Checks in a row before memory or heat counts.
     static let sustained = 3
     static let quiet: [String: TimeInterval] = [
-        "disk": 6 * 3600, "disk critical": 1800, "disk falling": 1800, "memory": 3600, "heat": 3600, "battery": 7 * 86400, "trash": 86400,
+        "disk": 12 * 3600, "disk critical": 1800, "disk falling": 1800, "memory": 3600, "heat": 3600, "battery": 7 * 86400, "trash": 86400,
     ]
     /// Free space under which builds fail and apps cannot save. It warns
     /// apart from the limit in Settings, and more often.
@@ -52,6 +61,10 @@ public struct VitalsWatch: Sendable {
     /// Space lost within an hour that warns whatever is still free: a
     /// runaway build fills a disk between two checks of its level.
     static let diskFall: Int64 = 10_000_000_000
+    /// Free space above the limit by this much is a recovery: the next drop
+    /// under it warns at once. Less would warn each minute on a disk
+    /// hovering at the limit.
+    static let diskRearm: Int64 = 5_000_000_000
     /// The free space read at each check of the last hour: a fall is
     /// measured from the most among them.
     private var diskReadings: [(at: Date, available: Int64)] = []
@@ -102,7 +115,9 @@ public struct VitalsWatch: Sendable {
             }
             // One fall warns once: the next is measured from here.
             if posted["disk falling"] == now { diskReadings = [(now, disk.available)] }
-            check("disk", !critical && disk.available < Int64(limits.diskFreeGB) * 1_000_000_000) {
+            let limit = limits.diskFree(total: disk.total)
+            if disk.available >= limit + Self.diskRearm { posted["disk"] = nil }
+            check("disk", !critical && disk.available < limit) {
                 Alert(id: "vitals disk", title: "\(disk.name) is almost full",
                       body: "\(Self.gb(disk.available)) left. Cleanup can free space.")
             }
@@ -175,6 +190,20 @@ public struct VitalsWatch: Sendable {
         let gone = { (key: String) in key.hasPrefix(prefix) && !present.contains(String(key.dropFirst(prefix.count))) }
         streaks = streaks.filter { !gone($0.key) }
         posted = posted.filter { !gone($0.key) || now.timeIntervalSince($0.value) < Self.quiet($0.key) }
+    }
+
+    /// The low-space alert naming the folders that grew most by Space
+    /// Lens's last scan, since `since`; clicking it opens Space Lens.
+    public static func naming(_ growers: [Grower], since: Date, in alert: Alert, home: String) -> Alert {
+        guard alert.id == "vitals disk", !growers.isEmpty else { return alert }
+        let day = since.formatted(date: .abbreviated, time: .omitted)
+        let names = growers.prefix(3).map { grower in
+            let path = grower.path.hasPrefix(home + "/") ? "~" + grower.path.dropFirst(home.count) : grower.path
+            return "\(path) +\(gb(grower.grew))"
+        }
+        return Alert(id: "vitals disk growth", title: alert.title,
+                     body: alert.body.replacingOccurrences(of: " Cleanup can free space.", with: "")
+                         + " Grew most since \(day): " + names.joined(separator: ", ") + ".")
     }
 
     private static func gb(_ bytes: Int64) -> String {

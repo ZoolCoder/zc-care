@@ -74,6 +74,8 @@ final class Care {
     var diskImages: [LargeFile] = []
     /// node_modules and the like in projects left alone for 90 days.
     var dependencies: [LargeFile] = []
+    /// Ignored build output in projects nothing changed in for 14 days.
+    var buildOutputs: [LargeFile] = []
     /// Build-script output Cargo has replaced, a row for each Rust project.
     var staleBuilds: [StaleBuilds] = []
     /// The biggest dependency and build folders of projects in use, to see only.
@@ -187,6 +189,7 @@ final class Care {
         self.store = store
         restore()
         store.ignoreListChanged = { [weak self] in self?.applyIgnoreList() }
+        store.spaceGrowth = { [weak self] in self?.recentGrowth }
         // Files back from the Trash belong in the lists again.
         store.putBackDone = { [weak self] in
             guard let self else { return }
@@ -202,6 +205,7 @@ final class Care {
         oldDownloads = list.keep(oldDownloads)
         diskImages = list.keep(diskImages)
         dependencies = list.keep(dependencies)
+        buildOutputs = list.keep(buildOutputs)
         activeBuilds = list.keep(activeBuilds)
         staleBuilds.removeAll { list.touches($0.project) || $0.folders.contains(where: list.touches) }
         duplicates = list.keep(duplicates)
@@ -262,7 +266,7 @@ final class Care {
         let roots = store.spotsToCleanAll.map { $0.path + "/" }
         return aiJunk.filter { j in !j.paths.allSatisfy { p in roots.contains { p.path.hasPrefix($0) } } }
     }
-    var developer: Int64 { dependencies.reduce(0) { $0 + $1.size } + models.reduce(0) { $0 + $1.size } }
+    var developer: Int64 { (dependencies + buildOutputs).reduce(0) { $0 + $1.size } + models.reduce(0) { $0 + $1.size } }
     var startup: [LaunchAgent] { agents.filter { $0.enabled && ($0.runAtLoad || $0.keepAlive) } }
 
     /// A module opens on its intro until its Scan is pressed; those Smart
@@ -427,7 +431,8 @@ final class Care {
             store.busy = task.title
             let failure = await store.cancellable { await self.steps(of: task, runner: ProcessRunner(timeout: 600)) }
             store.busy = nil
-            if failure == nil { store.record(.maintenance, task.title) }
+            // A prune logs itself, with what it freed.
+            if failure == nil, task.prunes == nil { store.record(.maintenance, task.title) }
             if failure == Store.cancelled { break }
         }
         monitor.readDisk()
@@ -611,6 +616,7 @@ final class Care {
         tempFolders.removeAll { ids.contains($0.id) }
         diskImages.removeAll { ids.contains($0.id) }
         dependencies.removeAll { ids.contains($0.id) }
+        buildOutputs.removeAll { ids.contains($0.id) }
         duplicates = duplicates.compactMap { group in
             var group = group
             group.files.removeAll { ids.contains($0.id) }
@@ -809,10 +815,29 @@ final class Care {
             CargoBuilds.find(roots: ProjectDependencies.roots(home: home))
         }.value
         async let usage: Void = scanDocker()
+        async let outputs = findBuildOutputs()
         ((dependencies, activeBuilds), models, xcodeSpots, staleBuilds) = await (stale, found, xcode, builds)
+        // A Cargo target idle for 90 days is listed with the dependencies already.
+        let listed = Set(dependencies.map(\.id))
+        buildOutputs = await outputs.filter { !listed.contains($0.id) }
+        // Offered for removal, so no longer only to be seen.
+        let offered = Set(buildOutputs.map(\.id))
+        activeBuilds.removeAll { offered.contains($0.id) }
         await usage
         scannedDeveloper = true
         applyIgnoreList()
+    }
+
+    /// Build output of idle projects that no running command points into.
+    private func findBuildOutputs(_ folders: [URL]? = nil) async -> [LargeFile] {
+        guard let git = store.program("git") else { return [] }
+        let roots = ProjectDependencies.roots(home: NSHomeDirectory())
+        let env = store.loginEnv
+        let found = await Task.detached(priority: .utility) {
+            await BuildOutputs.idle(folders ?? BuildOutputs.candidates(roots: roots), git: git, env: env, runner: ProcessRunner(timeout: 30))
+        }.value
+        let running = Set(ProjectDependencies.running(found, commands: await Monitor.commands()).map(\.id))
+        return found.filter { !running.contains($0.id) }
     }
 
     private var dockerProgram: String? {
@@ -913,34 +938,52 @@ final class Care {
     }
 
     func trashDependencies(_ folders: [LargeFile]) async {
+        await trashProjectFolders(folders, from: \.dependencies, kind: "dependency folder", title: "Project Dependencies",
+                                  note: "The next install in each project brings them back.") { folders in
+            await Task.detached(priority: .userInitiated) { ProjectDependencies.touched(folders) }.value
+        }
+    }
+
+    /// Each folder is checked again as it was found: git may track a file
+    /// in it by now, or the project have a new commit.
+    func trashBuildOutputs(_ folders: [LargeFile]) async {
+        await trashProjectFolders(folders, from: \.buildOutputs, kind: "build folder", title: "Build Output",
+                                  note: "The next build in each project makes them again.") { folders in
+            let idle = Set(await self.findBuildOutputs(folders.map(\.url)).map(\.id))
+            return folders.filter { !idle.contains($0.id) }
+        }
+    }
+
+    /// Removes folders of projects after a last look. A project may have
+    /// started since the scan, have a shell open in it, or be one that
+    /// `resumed` finds worked on again; its folder stays.
+    private func trashProjectFolders(_ folders: [LargeFile], from list: ReferenceWritableKeyPath<Care, [LargeFile]>,
+                                     kind: String, title: String, note: String,
+                                     resumed: ([LargeFile]) async -> [LargeFile]) async {
         guard store.busy == nil, !removing, !folders.isEmpty, allowed(folders.map(\.url)) else { return }
         removing = true
         defer { removing = false }
-        // A project may have started since the scan, have a shell open in it,
-        // or have been worked on again since a list restored from days ago.
         guard let cwds = await workingDirectories() else { return }
-        let resumed = await Task.detached(priority: .userInitiated) { ProjectDependencies.touched(folders) }.value
         let running = ProjectDependencies.running(folders, commands: await Monitor.commands())
             + folders.filter { !OpenFile.workingIn($0.url.deletingLastPathComponent().path, cwds).isEmpty }
-            + resumed
+            + (await resumed(folders))
         if !running.isEmpty {
             let ids = Set(running.map(\.id))
-            dependencies.removeAll { ids.contains($0.id) }
+            self[keyPath: list].removeAll { ids.contains($0.id) }
             store.message = Store.Message(text: "\(Store.counted(ids.count, "project")) in use or worked on since the scan; "
-                                              + "\(ids.count == 1 ? "its" : "their") dependencies stay.", failed: false)
+                                              + "\(ids.count == 1 ? "its" : "their") \(kind)s stay.", failed: false)
             return
         }
         guard store.busy == nil,
-              await confirm(Review(title: store.removeQuestion(Store.counted(folders.count, "dependency folder")),
-                                   note: "The next install in each project brings them back.",
-                                   items: folders.map(ReviewItem.init), button: store.removeButton)),
+              await confirm(Review(title: store.removeQuestion(Store.counted(folders.count, kind)),
+                                   note: note, items: folders.map(ReviewItem.init), button: store.removeButton)),
               store.busy == nil else { return }
-        store.busy = "Removing dependencies"
+        store.busy = "Removing \(title.lowercased())"
         defer { store.busy = nil }
         let (failure, trashed) = await recycle(folders.map(\.url))
         let gone = Set(folders.map(\.id))
-        dependencies.removeAll { gone.contains($0.id) && !FileManager.default.fileExists(atPath: $0.url.path) }
-        var log = RunLog(title: "Project Dependencies", permanent: store.deletesPermanently)
+        self[keyPath: list].removeAll { gone.contains($0.id) && !FileManager.default.fileExists(atPath: $0.url.path) }
+        var log = RunLog(title: title, permanent: store.deletesPermanently)
         log.add(folders.map { ($0.url, $0.size) }, trashed: trashed, failure: failure)
         finish(log, kind: .developer, trashed: trashed)
     }
@@ -1755,8 +1798,15 @@ final class Care {
     // MARK: Maintenance
 
     func loadMaintenance() {
-        let xcode = FileManager.default.fileExists(atPath: "/Applications/Xcode.app")
-        maintenance = Maintenance.tasks(brew: store.program("brew"), docker: store.program("docker"), xcode: xcode)
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        let xcode = fm.fileExists(atPath: "/Applications/Xcode.app")
+        var caches: [CachePrune] = []
+        if store.program("go") != nil || fm.fileExists(atPath: home + "/go/pkg/mod/golang.org") { caches.append(.goToolchains) }
+        if fm.fileExists(atPath: home + "/Library/Caches/ms-playwright") || fm.fileExists(atPath: home + "/.cache/puppeteer") {
+            caches.append(.browsers)
+        }
+        maintenance = Maintenance.tasks(brew: store.program("brew"), docker: store.program("docker"), xcode: xcode, caches: caches)
     }
 
     /// Runs the task's steps; why one failed, if one did.
@@ -1767,6 +1817,7 @@ final class Care {
             }
             return failed == Store.cancelled ? Store.stoppedWaiting : failed
         }
+        if let cache = task.prunes { return await prune(cache, title: task.title) }
         if task.unregistersJunk {
             // Best effort: an entry left over does no harm, and -gc runs either way.
             _ = try? await LaunchServices.unregisterJunk(home: NSHomeDirectory(), env: store.loginEnv, runner: runner)
@@ -1785,6 +1836,52 @@ final class Care {
         // The prune is done whether or not the trim works.
         if task.docker { _ = await trimDocker() }
         return nil
+    }
+
+    /// Removes the old versions a tool cache keeps, to the Trash unless
+    /// Settings says otherwise, and logs the run, which counts as run even
+    /// when it finds nothing. Why it failed, if it did. Nothing goes when
+    /// what is in use cannot be told: it may run with nobody there.
+    private func prune(_ cache: CachePrune, title: String) async -> String? {
+        guard let listing = await pathsInUse() else { return "Could not tell which files are in use, so nothing was removed." }
+        let home = NSHomeDirectory()
+        let modCache = cache == .goToolchains ? await goModCache() : ""
+        let ignore = store.ignoreList
+        let (urls, size) = await Task.detached(priority: .utility) {
+            let inUse = TempFolders.inUse(lsof: listing.open, commands: listing.commands)
+            let found = cache == .goToolchains ? GoToolchains.stale(modCache: modCache, inUse: inUse)
+                : BrowserBuilds.stale(home: home, inUse: inUse)
+            // Go makes its toolchains read-only; one that stays so is left.
+            let ready = found.filter { !ignore.touches($0) && (!OwnFolder.check($0.path) || DevCaches.makeWritable($0)) }
+            return (ready, ready.reduce(0) { $0 + DiskUsage.allocated($1) })
+        }.value
+        guard !Task.isCancelled else { return Store.cancelled }
+        let (failure, trashed): (String?, [Trashed]) = urls.isEmpty ? (nil, []) : await recycle(urls)
+        if failure == nil || !trashed.isEmpty {
+            store.record(.maintenance, title, freed: failure == nil ? size : 0, trashed: trashed)
+        }
+        return failure
+    }
+
+    /// What processes have open, from lsof, and their commands, from ps;
+    /// nil when either cannot be read in full.
+    private func pathsInUse() async -> (open: String, commands: [String])? {
+        async let lsof = try? ProcessRunner(timeout: 60).run("/usr/sbin/lsof", ["-nPw", "-Fn"], env: [:])
+        async let ps = try? ProcessRunner(timeout: 15).run("/bin/ps", ["-Ao", "command"], env: [:])
+        guard let open = TempFolders.listing(await lsof, accepting: [0, 1]),
+              let commands = TempFolders.listing(await ps, accepting: [0]) else { return nil }
+        return (open, commands.split(separator: "\n").map(String.init))
+    }
+
+    /// GOMODCACHE as Go reports it, without letting Go fetch a toolchain
+    /// to answer.
+    private func goModCache() async -> String {
+        let home = NSHomeDirectory()
+        guard let go = store.program("go") else { return GoToolchains.modCache(printed: nil, home: home) }
+        var env = store.loginEnv
+        env["GOTOOLCHAIN"] = "local"
+        let r = try? await ProcessRunner(timeout: 30).run(go, ["env", "GOMODCACHE"], env: env)
+        return GoToolchains.modCache(printed: r?.status == 0 ? r?.output : nil, home: home)
     }
 
     /// Gives the space a prune freed inside Colima's VM back to macOS; why
@@ -1806,7 +1903,7 @@ final class Care {
         store.busy = task.title
         defer { store.busy = nil }
         let failure = await store.cancellable { await self.steps(of: task) }
-        if failure == nil { store.record(.maintenance, task.title) }
+        if failure == nil, task.prunes == nil { store.record(.maintenance, task.title) }
         store.message = failure.map { Store.Message(text: "\(task.title): \($0)", failed: true) }
             ?? Store.Message(text: "\(task.title): done.", failed: false)
         monitor.readDisk()
@@ -2016,6 +2113,14 @@ final class Care {
         let scan = space?.followed(by: root) ?? SpaceScan(scannedAt: .now, root: root)
         space = scan
         try? scan.save(to: Self.savedSpace)
+    }
+
+    /// What grew most by a Space Lens scan of the last week, and since
+    /// when: older growth says little about why the disk is full today.
+    var recentGrowth: (growers: [Grower], since: Date)? {
+        guard let space, let since = space.previousAt, Date.now.timeIntervalSince(space.scannedAt) < 7 * 86400 else { return nil }
+        let growers = space.growers(limit: 3)
+        return growers.isEmpty ? nil : (growers, since)
     }
 
     /// The last result stays on screen; only this run stops.
