@@ -310,7 +310,7 @@ final class Care {
 
     /// Reads everything the cards show at once.
     func scan() async {
-        guard !scanning else { return }
+        guard !scanning, !reviewing else { return }
         scanning = true
         defer {
             scanning = false
@@ -495,12 +495,47 @@ final class Care {
         monitor.readDisk()
     }
 
-    /// Smart Care's Run: cleans up, then updates, each after its question.
+    var selection = SmartSelection()
+    private(set) var reviewing = false
+
+    var smartPackages: [Item]? {
+        guard let snapshot = store.snapshot, !snapshot.updatesUnknown, store.setupProblem == nil else { return nil }
+        return snapshot.outdated
+    }
+
+    var smartBusy: Bool {
+        scanning || reviewing || monitor.scanning || scanningAI || store.refreshing || store.busy != nil || removing
+    }
+
+    private var selectedStages: [SmartSelection.Stage] {
+        let amounts = Dictionary(uniqueKeysWithValues: store.spotsToCleanAll.map { ($0.id, monitor.junk[$0.id] ?? 0) })
+        return selection.stages(junk: amounts, ai: aiOutsideJunk.filter { $0.size > 0 }, packages: smartPackages)
+    }
+
+    /// The panel's cleanup prompt, AI review and package plan each ask
+    /// independently. No sheet is open when a subsequent prompt begins.
     func run() async {
-        if junk > 0 { await store.cleanAll() }
-        // Clean All just cleared the AI caches and logs inside its folders.
-        if aiBeyondJunk > 0 { await cleanAI(aiOutsideJunk) }
-        if !(store.snapshot?.outdated.isEmpty ?? true) { await store.updateAll() }
+        guard !smartBusy, scannedAt != nil, !selectedStages.isEmpty else { return }
+        reviewing = true
+        defer { reviewing = false }
+        let permanent = store.deletesPermanently
+        let ok = await selection.review(current: { self.selectedStages }) { stage in
+            guard store.busy == nil, !scanning, !monitor.scanning, !scanningAI, !store.refreshing,
+                  permanent == store.deletesPermanently else { return false }
+            switch stage {
+            case .junk:
+                return await store.cleanAll()
+            case .ai(let items):
+                return await cleanAI(items)
+            case .packages:
+                // Last step. The package manager presents the actual plan
+                // and reports its own cancellation, failure or completion.
+                return await store.updateAll()
+            }
+        }
+        if !ok, store.message?.failed != true {
+            store.message = Store.Message(text: "Review stopped. Check the remaining items before continuing.", failed: false)
+        }
     }
 
     // MARK: Large files
@@ -1252,8 +1287,9 @@ final class Care {
 
     /// Clears the picked junk as Cleanup clears caches: each tool makes it
     /// again when it needs it. It goes to the Trash unless Settings says to delete.
-    func cleanAI(_ picked: [AIJunk]) async {
-        guard store.busy == nil, !picked.isEmpty else { return }
+    @discardableResult
+    func cleanAI(_ picked: [AIJunk]) async -> Bool {
+        guard store.busy == nil, !picked.isEmpty else { return false }
         let total = picked.reduce(0) { $0 + $1.size }
         let list = picked.map { "\($0.tool), \($0.kind): \(Store.bytes($0.size))" }.joined(separator: "\n")
             + "\n\n" + Alerts.lines(picked.flatMap(\.paths).map { ($0.path as NSString).abbreviatingWithTildeInPath })
@@ -1261,7 +1297,7 @@ final class Care {
                              list + "\n\nChats, settings, sessions and whatever is running stay. "
                                  + (store.deletesPermanently ? "The rest is deleted for good, not moved to the Trash."
                                                              : "The rest moves to the Trash; My Activity can put it back."),
-                             button: "Clear"), store.busy == nil else { return }
+                             button: "Clear"), store.busy == nil else { return false }
         store.busy = "Clearing AI clutter"
         defer { store.busy = nil }
         let home = NSHomeDirectory()
@@ -1280,6 +1316,7 @@ final class Care {
         monitor.readDisk()
         store.message = Store.Message(text: "AI clutter: freed \(Store.bytes(freed))" + removal.ending,
                                       failed: !removal.failures.isEmpty)
+        return removal.failures.isEmpty
     }
 
     // MARK: Applications

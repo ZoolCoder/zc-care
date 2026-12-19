@@ -458,8 +458,8 @@ extension Store {
     }
 
     /// Clears every Free Up folder after one question, for Smart Care.
-    func cleanAll() async {
-        guard !monitor.scanning else { return busyScanning() }
+    func cleanAll() async -> Bool {
+        guard !monitor.scanning else { busyScanning(); return false }
         let spots = spotsToCleanAll
         let total = spots.reduce(Int64(0)) { $0 + (monitor.junk[$1.id] ?? 0) }
         let list = spots.map { "\($0.title): \(Self.bytes(monitor.junk[$0.id] ?? 0))" }.joined(separator: "\n")
@@ -468,7 +468,7 @@ extension Store {
                                  ? "This permanently deletes it; nothing goes to the Trash."
                                  : "This moves it to the Trash; My Activity can put it back until the Trash is emptied.")
                                  + " All of it comes back on its own when needed.",
-                             button: "Clean Up"), busy == nil else { return }
+                             button: "Clean Up"), busy == nil else { return false }
         busy = "Cleaning up"
         defer { busy = nil }
         let (log, trashed) = await clean(spots, title: "System Junk")
@@ -476,6 +476,7 @@ extension Store {
         record(.junk, "System Junk", freed: log.freed, trashed: trashed)
         message = Message(text: "Freed \(Self.bytes(log.freed))" + (log.allDone ? "." : "; \(Self.counted(log.failed.count, "item")) stayed."),
                           failed: !log.allDone)
+        return log.allDone
     }
 
     /// Clears the folders one after another and logs each: a line for what

@@ -594,7 +594,8 @@ final class Store {
         }
     }
 
-    func updateAll() async {
+    @discardableResult
+    func updateAll() async -> Bool {
         await change("Updating " + Self.counted(snapshot?.outdated.count ?? 0, "package"), confirm: true) {
             (try await $0.plan(upgrade: true, savingTo: self.planFile), false)
         }
@@ -629,24 +630,27 @@ final class Store {
 
     /// Plans, asks when confirm is set, the plan widened, or it deletes,
     /// then applies exactly the plan that was shown.
+    @discardableResult
     private func change(_ label: String, confirm: Bool,
-                        plan make: @escaping (CareCLI) async throws -> (PlanDoc, widened: Bool)) async {
-        guard let careCLI, busy == nil else { return }
+                        plan make: @escaping (CareCLI) async throws -> (PlanDoc, widened: Bool)) async -> Bool {
+        guard let careCLI, busy == nil else { return false }
         busy = label
         defer { busy = nil }
+        var succeeded = false
         do {
             let (doc, widened) = try await make(careCLI)
             let executable = doc.actions.filter { $0.manual != true }
             guard !executable.isEmpty else {
                 message = Message(text: "Nothing to change.", failed: false)
-                return
+                return true
             }
-            if confirm || widened || doc.deletes, !Alerts.confirm(plan: doc) { return }
+            if confirm || widened || doc.deletes, !Alerts.confirm(plan: doc) { return false }
             let file = planFile
             let applied = await cancellable { () -> Result<CommandResult, Error> in
                 do { return .success(try await careCLI.apply(saved: file)) } catch { return .failure(error) }
             }
             let result = try applied.get()
+            succeeded = result.status == 0
             let log = writeLog(result)
             plan = nil
             message = result.status == 0
@@ -659,6 +663,7 @@ final class Store {
             message = Message(text: error.localizedDescription, failed: true)
         }
         await refresh()
+        return succeeded
     }
 
     private func lastLine(of r: CommandResult?) -> String? {
