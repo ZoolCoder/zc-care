@@ -45,6 +45,7 @@ struct DeveloperView: View {
                             }
                         }
                     }
+                    SharedCopiesSection(care: care)
                     if !care.staleBuilds.isEmpty { staleBuilds }
                     if !care.activeBuilds.isEmpty { activeBuilds }
                     if !care.xcodeSpots.isEmpty { xcode }
