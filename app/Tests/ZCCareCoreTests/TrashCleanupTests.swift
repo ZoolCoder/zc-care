@@ -52,7 +52,7 @@ private func scratch(_ names: [String]) throws -> (folder: URL, files: [URL]) {
     let (folder, files) = try scratch(["junk-a.bin", "junk-b.bin"])
     defer { try? FileManager.default.removeItem(at: folder) }
     let spot = Junk(id: "t", title: "t", detail: "", path: folder.path)
-    let removal = spot.empty(only: ["junk-a.bin"])
+    let removal = spot.clear(only: ["junk-a.bin"]).removal
     defer { removal.trashed.forEach { try? FileManager.default.removeItem(atPath: $0.inTrash) } }
     #expect(removal.trashed.map { URL(fileURLWithPath: $0.original).lastPathComponent } == ["junk-a.bin"])
     #expect(FileManager.default.fileExists(atPath: files[1].path))

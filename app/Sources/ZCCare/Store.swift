@@ -134,8 +134,8 @@ final class Store {
     var openSetup: (() -> Void)?
     /// Set by Care, which drops what the list names from its own lists.
     var ignoreListChanged: (() -> Void)?
-    /// Set by Care, whose lists are stale once files come back.
-    var putBackDone: (() -> Void)?
+    /// Set by Care, whose lists of that kind are stale once files come back.
+    var putBackDone: ((ActivityEntry.Kind) -> Void)?
     /// Set by Care, which holds Space Lens's scans: what grew lately, for
     /// the low-space alert to name.
     var spaceGrowth: (() -> (growers: [Grower], since: Date)?)?

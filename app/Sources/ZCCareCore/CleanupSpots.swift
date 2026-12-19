@@ -77,14 +77,28 @@ public struct TrashBin: Sendable, Equatable, Identifiable {
 /// empties them all together; this only says how big they are.
 public enum TrashBins {
     public static func find(home: String, volumes: [URL], uid: uid_t = getuid()) -> [TrashBin] {
-        var bins = [TrashBin(name: "Macintosh HD", url: URL(fileURLWithPath: home + "/.Trash"), size: 0)]
-        bins += volumes.map { TrashBin(name: $0.lastPathComponent, url: $0.appendingPathComponent(".Trashes/\(uid)"), size: 0) }
-        return bins.compactMap { bin in
+        bins(home: home, volumes: volumes, uid: uid).compactMap { bin in
             guard let entries = try? FileManager.default.contentsOfDirectory(at: bin.url, includingPropertiesForKeys: nil) else { return nil }
             var bin = bin
             bin.size = entries.reduce(0) { $0 + DiskUsage.allocated($1) }
             return bin
         }
+    }
+
+    /// The modified time of each bin's folder, which putting something in
+    /// or taking it out moves: while none moved, the bins hold what they held.
+    public static func stamps(home: String, volumes: [URL], uid: uid_t = getuid()) -> [String: [Int]] {
+        var stamps: [String: [Int]] = [:]
+        for bin in bins(home: home, volumes: volumes, uid: uid) {
+            var info = stat()
+            if lstat(bin.url.path, &info) == 0 { stamps[bin.url.path] = [info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec] }
+        }
+        return stamps
+    }
+
+    private static func bins(home: String, volumes: [URL], uid: uid_t) -> [TrashBin] {
+        [TrashBin(name: "Macintosh HD", url: URL(fileURLWithPath: home + "/.Trash"), size: 0)]
+            + volumes.map { TrashBin(name: $0.lastPathComponent, url: $0.appendingPathComponent(".Trashes/\(uid)"), size: 0) }
     }
 
     /// The volumes under /Volumes other than the startup disk's own link.
@@ -136,18 +150,15 @@ public enum TempFolders {
     /// entry changed since `cutoff`, socket, pipe or git repository, and
     /// when the walk cannot finish: what it did not read may be in use.
     static func idle(_ folder: URL, since cutoff: Date) -> LargeFile? {
-        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileResourceTypeKey, .totalFileAllocatedSizeKey]
-        guard let own = try? folder.resourceValues(forKeys: keys), let changed = own.contentModificationDate, changed < cutoff else { return nil }
-        var newest = changed, size = Int64(own.totalFileAllocatedSize ?? 0), unreadable = false
-        guard let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys),
-                                                         errorHandler: { _, _ in unreadable = true; return false }) else { return nil }
-        for case let entry as URL in walk {
-            guard !Task.isCancelled, let v = try? entry.resourceValues(forKeys: keys), let date = v.contentModificationDate,
-                  date < cutoff, !isLive(entry, type: v.fileResourceType, in: folder) else { return nil }
-            newest = max(newest, date)
-            size += Int64(v.totalFileAllocatedSize ?? 0)
+        guard let changed = try? folder.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+              changed < cutoff else { return nil }
+        var newest = changed
+        let walk = DiskWalk.walk(folder.path) { entry in
+            guard entry.modified < cutoff, !isLive(entry, in: folder.path) else { return false }
+            newest = max(newest, entry.modified)
+            return true
         }
-        return unreadable ? nil : LargeFile(url: folder, size: size, modified: newest)
+        return walk.complete ? LargeFile(url: folder, size: walk.allocated, modified: newest) : nil
     }
 
     /// lsof prints a name with bytes outside printable ASCII, or a
@@ -161,9 +172,9 @@ public enum TempFolders {
     /// package may ship its .git in node_modules/<package> or
     /// node_modules/@scope/<package>; that is no one's work. One deeper
     /// down is someone's checkout.
-    static func isLive(_ entry: URL, type: URLFileResourceType?, in folder: URL) -> Bool {
-        if type == .socket || type == .namedPipe { return true }
-        let parts = Array(entry.path.dropFirst(folder.path.count).split(separator: "/"))
+    static func isLive(_ entry: DiskWalk.Entry, in folder: String) -> Bool {
+        if entry.kind == .socket || entry.kind == .pipe { return true }
+        let parts = Array(entry.path.dropFirst(folder.count).split(separator: "/"))
         return parts.last == ".git" && !shippedByPackage(parts)
     }
 

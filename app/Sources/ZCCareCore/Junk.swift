@@ -89,10 +89,14 @@ public struct Junk: Sendable, Equatable, Identifiable {
     }
 
     /// Moves every entry but those kept, or only the named ones, to the Trash, or deletes them for
-    /// good, and returns what would not go: some caches belong to the system.
+    /// good, and says what would not go: some caches belong to the system. Each entry is measured
+    /// once, just before it goes, rather than the whole folder before and after.
     @discardableResult
-    public func empty(keeping extra: Set<String> = [], only: Set<String>? = nil, permanently: Bool = false) -> Removal {
-        Removal.remove(entries(keeping: extra).filter { only?.contains($0.lastPathComponent) ?? true }, permanently: permanently)
+    public func clear(keeping extra: Set<String> = [], only: Set<String>? = nil, permanently: Bool = false) -> Cleared {
+        let picked = entries(keeping: extra).filter { only?.contains($0.lastPathComponent) ?? true }
+        let measured = picked.map { ($0, DiskUsage.allocated($0)) }
+        let removal = Removal.remove(picked, permanently: permanently)
+        return Cleared(measured: measured, removal: removal, permanently: permanently, remeasure: DiskUsage.allocated)
     }
 
     /// The entries running commands point into: an MCP server npx started
@@ -133,6 +137,33 @@ public struct Junk: Sendable, Equatable, Identifiable {
         let all = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: path),
                                                                 includingPropertiesForKeys: nil)) ?? []
         return all.filter { !kept.contains($0.lastPathComponent.lowercased()) }
+    }
+}
+
+/// What clearing a Junk folder did.
+public struct Cleared: Sendable, Equatable {
+    public var removal: Removal
+    /// The bytes of what went: to the Trash, it is what moved there; deleted,
+    /// what did not fail. An entry that failed may have gone in part, so it
+    /// is measured again and what it lost counts.
+    public var freed: Int64 = 0
+    /// What the entries that failed still take.
+    public var left: Int64 = 0
+
+    /// `measured` holds each entry with its size read just before the removal.
+    init(measured: [(URL, Int64)], removal: Removal, permanently: Bool, remeasure: (URL) -> Int64) {
+        self.removal = removal
+        let failed = Set(removal.failures.map(\.name))
+        let moved = Set(removal.trashed.map(\.original))
+        for (url, size) in measured {
+            if failed.contains(url.lastPathComponent) {
+                let now = remeasure(url)
+                freed += max(size - now, 0)
+                left += now
+            } else if permanently || moved.contains(url.path) {
+                freed += size
+            }
+        }
     }
 }
 

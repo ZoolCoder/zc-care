@@ -141,8 +141,10 @@ public enum Duplicates {
         var hasher = SHA256()
         var left = limit
         do {
-            // Nil here is the end of the file; an error throws.
-            while left > 0, let chunk = try read(min(left, 1 << 20)), !chunk.isEmpty {
+            // Nil here is the end of the file; an error throws. Each chunk
+            // drains its own pool: FileHandle's reads are autoreleased, and a
+            // run hashing thousands of files would otherwise hold them all.
+            while left > 0, let chunk = try autoreleasepool(invoking: { try read(min(left, 1 << 20)) }), !chunk.isEmpty {
                 hasher.update(data: chunk)
                 left -= chunk.count
             }

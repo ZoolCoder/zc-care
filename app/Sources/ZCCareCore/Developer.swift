@@ -26,16 +26,26 @@ public enum ProjectDependencies {
     }
 
     /// Every dependency folder under the roots with its size, biggest first.
-    public static func all(roots: [URL], depth: Int = 6) -> [LargeFile] {
-        var found: [LargeFile] = []
-        for root in roots {
-            walk(root, depth: depth) { folder in
-                let touched = lastTouched(project: folder.deletingLastPathComponent(), skipping: folder.lastPathComponent)
-                found.append(LargeFile(url: folder, size: DiskUsage.allocated(folder), modified: touched))
-            }
+    /// A few folders are read at once. With `cache`, a folder whose install
+    /// left it as the last scan saw it keeps the size read then, and the
+    /// file is written again with what this scan read.
+    public static func all(roots: [URL], depth: Int = 6, cache: URL? = nil) -> [LargeFile] {
+        var folders: [URL] = []
+        for root in roots { walk(root, depth: depth) { folders.append($0) } }
+        let known = cache.map(DependencySizes.load) ?? DependencySizes()
+        let read = parallelMap(folders, width: sizers) { folder in
+            let touched = lastTouched(project: folder.deletingLastPathComponent(), skipping: folder.lastPathComponent)
+            let (size, entry) = known.size(of: folder)
+            return (LargeFile(url: folder, size: size, modified: touched), entry)
         }
-        return found.sorted { $0.size > $1.size }
+        var seen = DependencySizes()
+        for case let (file, entry)? in read { seen.entries[file.url.path] = entry }
+        if let cache { try? seen.save(to: cache) }
+        return read.compactMap { $0?.0 }.sorted { $0.size > $1.size }
     }
+
+    /// How many dependency folders are read at once.
+    static let sizers = 6
 
     public static func idle(_ folders: [LargeFile], olderThan days: Int = 90, now: Date = .now) -> [LargeFile] {
         let cutoff = now.addingTimeInterval(-Double(days) * 86400)
@@ -73,7 +83,7 @@ public enum ProjectDependencies {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]
         let children = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? []
         for child in children {
-            if Task.isCancelled { return }
+            if Cancellation.requested { return }
             let v = try? child.resourceValues(forKeys: Set(keys))
             guard v?.isDirectory == true, v?.isSymbolicLink != true, v?.isPackage != true else { continue }
             let name = child.lastPathComponent
@@ -104,7 +114,7 @@ public enum ProjectDependencies {
         func visit(_ folder: URL, depth: Int) {
             let entries = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))) ?? []
             for entry in entries where entry.lastPathComponent != ".DS_Store" {
-                guard seen < touchedEntryCap, !Task.isCancelled else { capped = true; return }
+                guard seen < touchedEntryCap, !Cancellation.requested else { capped = true; return }
                 seen += 1
                 let name = entry.lastPathComponent
                 if folder == project, name == skipping { continue }
@@ -122,6 +132,60 @@ public enum ProjectDependencies {
             newest = max(newest, (try? url.resourceValues(forKeys: keys))?.contentModificationDate ?? .distantPast)
         }
         return newest
+    }
+}
+
+/// The sizes of dependency folders as a scan read them, kept to show the
+/// next scan without reading each folder again. A package manager rewrites
+/// its install marker on every install, and adding or removing a package
+/// changes the folder itself, so a folder whose marker and own modified time
+/// are as they were holds what it held. A folder with no marker is always
+/// read. Only for showing: what a removal frees is measured when it runs.
+public struct DependencySizes: Codable, Sendable, Equatable {
+    struct Entry: Codable, Sendable, Equatable {
+        var folder: [Int]
+        var marker: [Int]
+        var size: Int64
+    }
+
+    var entries: [String: Entry] = [:]
+
+    /// The files npm, pnpm and Yarn write into node_modules at each install.
+    static let markers = [".package-lock.json", ".modules.yaml", ".yarn-state.yml"]
+
+    /// What was kept, or nothing when the file is missing or unreadable.
+    public static func load(from url: URL) -> DependencySizes {
+        guard let data = try? Data(contentsOf: url) else { return DependencySizes() }
+        return (try? JSONDecoder().decode(DependencySizes.self, from: data)) ?? DependencySizes()
+    }
+
+    public func save(to url: URL) throws {
+        try PrivateFile.write(JSONEncoder().encode(self), to: url)
+    }
+
+    /// The folder's size, the kept one when its stamps match, and what to
+    /// keep of it: nothing when it has no marker or could not be read in full.
+    /// The stamps are read before the folder, so an install running meanwhile
+    /// leaves them out of date and the next scan reads it again.
+    func size(of folder: URL) -> (Int64, Entry?) {
+        guard let stamps = Self.stamps(folder.path) else { return (DiskUsage.allocated(folder), nil) }
+        if let kept = entries[folder.path], kept.folder == stamps.folder, kept.marker == stamps.marker {
+            return (kept.size, kept)
+        }
+        let read = DiskWalk.measure(folder.path)
+        return (read.allocated, read.complete ? Entry(folder: stamps.folder, marker: stamps.marker, size: read.allocated) : nil)
+    }
+
+    /// The modified times of a real folder and of the first marker in it.
+    static func stamps(_ folder: String) -> (folder: [Int], marker: [Int])? {
+        func modified(_ path: String, _ type: mode_t) -> [Int]? {
+            var info = stat()
+            guard lstat(path, &info) == 0, info.st_mode & S_IFMT == type else { return nil }
+            return [info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec]
+        }
+        guard let own = modified(folder, S_IFDIR),
+              let marker = markers.lazy.compactMap({ modified(folder + "/" + $0, S_IFREG) }).first else { return nil }
+        return (own, marker)
     }
 }
 

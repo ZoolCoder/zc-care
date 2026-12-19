@@ -33,17 +33,9 @@ public enum DevCaches {
     /// moves its access date. False when the walk cannot finish.
     static func idle(_ folder: URL, since cutoff: Date) -> Bool {
         guard let made = try? folder.resourceValues(forKeys: [.creationDateKey]).creationDate, made < cutoff else { return false }
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentAccessDateKey, .contentModificationDateKey]
-        var unreadable = false
-        guard let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys),
-                                                         errorHandler: { _, _ in unreadable = true; return false }) else { return false }
-        for case let entry as URL in walk {
-            guard !Task.isCancelled, let v = try? entry.resourceValues(forKeys: keys) else { return false }
-            guard v.isRegularFile == true else { continue }
-            guard let changed = v.contentModificationDate, changed < cutoff,
-                  (v.contentAccessDate ?? .distantPast) < cutoff else { return false }
-        }
-        return !unreadable
+        return DiskWalk.walk(folder.path) { entry in
+            entry.kind != .file || (entry.modified < cutoff && entry.accessed < cutoff)
+        }.complete
     }
 
     /// The older versions, of real folders of this user only, that no
@@ -81,8 +73,10 @@ public enum DevCaches {
         guard OwnFolder.check(folder.path), addWrite(folder.path) else { return false }
         var failed = false
         guard let walk = FileManager.default.enumerator(atPath: folder.path) else { return false }
-        for case let relative as String in walk where !addWrite(folder.path + "/" + relative) {
-            failed = true
+        // The pool goes round each step, not the loop: the enumerator's
+        // names would otherwise pile up for the whole walk.
+        while let relative = autoreleasepool(invoking: { walk.nextObject() as? String }) {
+            if !addWrite(folder.path + "/" + relative) { failed = true }
         }
         return !failed
     }

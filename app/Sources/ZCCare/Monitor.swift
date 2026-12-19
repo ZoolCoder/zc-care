@@ -71,6 +71,8 @@ final class Monitor {
     private var systemAsleep = false
     private var screensAsleep = false
     private var tick = 0
+    /// The Trash's size at the last walk, and its folders' modified times then.
+    private var trashRead: (stamps: [String: [Int]], size: Int64)?
     private let macmon = ["/opt/homebrew/bin/macmon", "/usr/local/bin/macmon"].first(where: FileManager.default.isExecutableFile)
 
     init() {
@@ -236,19 +238,19 @@ final class Monitor {
         return Array(Proc.parse(ps: r.output, detailed: true).prefix(count))
     }
 
-    /// Sizes every Free Up folder at once, off the main thread: caches run
-    /// to gigabytes in many small files.
+    /// Sizes the Free Up folders on the walk threads, a few at a time:
+    /// caches run to gigabytes in many small files.
     func scan() async {
         guard !scanning else { return }
         scanning = true
         defer { scanning = false }
         let open = runningApps()
-        await withTaskGroup(of: (String, Int64).self) { group in
-            for spot in Junk.spots(home: NSHomeDirectory()) {
-                let keep = await self.keep(spot, open: open)
-                group.addTask(priority: .utility) { (spot.id, spot.size(keeping: keep)) }
-            }
-            for await (id, size) in group { junk[id] = size }
+        var spots: [(Junk, Set<String>)] = []
+        for spot in Junk.spots(home: NSHomeDirectory()) { spots.append((spot, await keep(spot, open: open))) }
+        await forEachConcurrently(spots, limit: Walks.width) { spot, keep in
+            await Walks.run { (spot.id, spot.size(keeping: keep)) }
+        } each: { id, size in
+            junk[id] = size
         }
     }
 
@@ -314,12 +316,22 @@ final class Monitor {
         if devices, let r = try? await ProcessRunner(timeout: 60).run("/usr/sbin/system_profiler", ["-json", "SPBluetoothDataType"], env: [:]) {
             v.devices = Device.parse(systemProfiler: r.stdout)
         }
-        if trash {
-            v.trash = await Task.detached(priority: .utility) {
-                TrashBins.find(home: NSHomeDirectory(), volumes: TrashBins.mountedVolumes()).reduce(0) { $0 + $1.size }
-            }.value
-        }
+        if trash { v.trash = await trashSize() }
         return v
+    }
+
+    /// What the Trash bins hold, walked again only once one of their folders
+    /// changed since the last walk.
+    private func trashSize() async -> Int64 {
+        let home = NSHomeDirectory()
+        let (volumes, stamps) = await Task.detached(priority: .utility) {
+            let volumes = TrashBins.mountedVolumes()
+            return (volumes, TrashBins.stamps(home: home, volumes: volumes))
+        }.value
+        if let last = trashRead, last.stamps == stamps { return last.size }
+        let size = await Walks.run { TrashBins.find(home: home, volumes: volumes).reduce(0) { $0 + $1.size } }
+        trashRead = (stamps, size)
+        return size
     }
 }
 
@@ -388,7 +400,7 @@ extension Store {
         }
         try? activity.save(to: Self.activityFile)
         monitor.readDisk()
-        putBackDone?()
+        putBackDone?(entry.kind)
         message = stuck.isEmpty
             ? Message(text: "\(entry.title) is back where it was.", failed: false)
             : Message(text: "Could not put back \(stuck.joined(separator: ", ")).", failed: true)
@@ -425,18 +437,16 @@ extension Store {
         let keep = await monitor.keep(spot, open: monitor.runningApps())
         let only = picked.map { Set($0.map(\.name)) }
         let permanently = deletesPermanently
-        // Measured now with the same keep set: the scan's figure may count
-        // what an app opened since or the ignore list now keeps.
-        let (before, removal, left) = await Task.detached {
-            let before = spot.size(keeping: keep)
-            let removal = spot.empty(keeping: keep, only: only, permanently: permanently)
-            return (before, removal, spot.size(keeping: keep))
-        }.value
-        monitor.junk[spot.id] = left
+        // Each entry is measured as it goes, with the same keep set: the
+        // scan's figure may count what an app opened since or the ignore
+        // list now keeps.
+        let cleared = await Task.detached { spot.clear(keeping: keep, only: only, permanently: permanently) }.value
+        // Entries left out of the pick stay, and were not measured again.
+        monitor.junk[spot.id] = only == nil ? cleared.left : max((monitor.junk[spot.id] ?? 0) - cleared.freed, 0)
         monitor.readDisk()
-        record(.junk, spot.title, freed: max(before - left, 0), trashed: removal.trashed)
-        message = Message(text: "\(spot.title): freed \(Self.bytes(max(before - left, 0)))"
-                          + removal.ending, failed: !removal.failures.isEmpty)
+        record(.junk, spot.title, freed: cleared.freed, trashed: cleared.removal.trashed)
+        message = Message(text: "\(spot.title): freed \(Self.bytes(cleared.freed))"
+                          + cleared.removal.ending, failed: !cleared.removal.failures.isEmpty)
     }
 
     /// The Free Up folders Clean All clears: those with something in them,
@@ -480,15 +490,11 @@ extension Store {
                 continue
             }
             let keep = await monitor.keep(spot, open: open)
-            let (before, result, left) = await Task.detached {
-                let before = spot.size(keeping: keep)
-                let result = spot.empty(keeping: keep, permanently: permanently)
-                return (before, result, spot.size(keeping: keep))
-            }.value
-            monitor.junk[spot.id] = left
-            trashed += result.trashed
-            log.add(RunLog.Line(name: spot.title, detail: spot.path, size: max(before - left, 0)))
-            for failure in result.failures {
+            let cleared = await Task.detached { spot.clear(keeping: keep, permanently: permanently) }.value
+            monitor.junk[spot.id] = cleared.left
+            trashed += cleared.removal.trashed
+            log.add(RunLog.Line(name: spot.title, detail: spot.path, size: cleared.freed))
+            for failure in cleared.removal.failures {
                 log.add(RunLog.Line(name: failure.name, detail: spot.path, size: 0, failure: failure.reason.label))
             }
         }

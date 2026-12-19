@@ -82,26 +82,56 @@ public enum CloneDedupe {
 
     /// Same-size files on one volume first, then their first bytes, then
     /// their SHA-256. Biggest saving first. It reads and changes nothing.
+    /// Folders are read, and same-size sets hashed, a few at a time.
     public static func scan(roots: [URL], now: Date = .now, owner: uid_t = getuid(), depth: Int = 6) -> CloneScan {
-        var bySize: [[UInt64]: [CloneFile]] = [:]
-        var leftovers: [String] = []
+        var folders: [String] = []
         for root in resolved(roots) {
             ProjectDependencies.walk(URL(fileURLWithPath: root), depth: depth) { folder in
-                guard folder.lastPathComponent == "node_modules" else { return }
-                let found = candidates(in: folder.path, owner: owner, before: now.addingTimeInterval(-settle))
-                leftovers += found.leftovers
-                for file in found.files { bySize[[file.stamp[0], file.stamp[2]], default: []].append(file) }
+                if folder.lastPathComponent == "node_modules" { folders.append(folder.path) }
             }
         }
-        var groups: [CloneGroup] = []
-        for (key, files) in bySize where files.count > 1 {
-            if Task.isCancelled { break }
-            for (hash, same) in sameContent(files) {
-                let files = unshared(same.sorted { $0.path < $1.path })
-                if files.count > 1 { groups.append(CloneGroup(size: Int64(key[1]), hash: hash, files: files)) }
-            }
+        let cutoff = now.addingTimeInterval(-settle)
+        var bySize: [[UInt64]: [CloneFile]] = [:]
+        var leftovers: [String] = []
+        for found in parallelMap(folders, width: workers, { candidates(in: $0, owner: owner, before: cutoff) }).compactMap({ $0 }) {
+            leftovers += found.leftovers
+            for file in found.files { bySize[[file.stamp[0], file.stamp[2]], default: []].append(file) }
         }
+        let sets = bySize.filter { $0.value.count > 1 }.map { (size: Int64($0.key[1]), files: $0.value) }
+        let groups = parallelMap(sets, width: workers) { groups(among: $0.files, size: $0.size) }.compactMap { $0 }.flatMap { $0 }
         return CloneScan(groups: groups.sorted { $0.saving > $1.saving }, leftovers: leftovers)
+    }
+
+    /// How many folders are read, or same-size sets hashed, at once.
+    static let workers = 6
+
+    /// The groups of identical files among files of one size on one volume.
+    /// The one file read of the biggest set already sharing a block is the
+    /// source of its group, as `unshared` would pick that set had all of it
+    /// been read: every run then gathers copies onto the same blocks.
+    static func groups(among files: [CloneFile], size: Int64) -> [CloneGroup] {
+        let (read, source) = unread(files)
+        return sameContent(read).compactMap { hash, same in
+            let sorted = same.sorted { $0.path < $1.path }
+            let files = source.flatMap { source in sorted.contains(source) ? [source] + sorted.filter { $0 != source } : nil }
+                ?? unshared(sorted)
+            return files.count > 1 ? CloneGroup(size: size, hash: hash, files: files) : nil
+        }
+    }
+
+    /// The files worth reading: copies sharing their first block are clones
+    /// of one another. When all share one there is nothing to free, and of
+    /// the biggest such set one is read, the source for copies of its bytes,
+    /// as the rest would drop out as its clones anyway. Only files read and
+    /// found the same ever join a group.
+    static func unread(_ files: [CloneFile]) -> (files: [CloneFile], source: CloneFile?) {
+        let blocks = files.map { firstBlock($0.path) }
+        var counts: [Int64: Int] = [:]
+        for block in blocks.compactMap({ $0 }) { counts[block, default: 0] += 1 }
+        guard let shared = counts.max(by: { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key }),
+              shared.value > 1 else { return (files, nil) }
+        guard shared.value < files.count, let kept = blocks.firstIndex(where: { $0 == shared.key }) else { return ([], nil) }
+        return (files.indices.filter { $0 == kept || blocks[$0] != shared.key }.map { files[$0] }, files[kept])
     }
 
     /// Removes the clones a stopped run left, then replaces each group's
@@ -158,8 +188,10 @@ public enum CloneDedupe {
     static func candidates(in folder: String, owner: uid_t, before cutoff: Date) -> (files: [CloneFile], leftovers: [String]) {
         guard let walk = FileManager.default.enumerator(atPath: folder) else { return ([], []) }
         var found: [CloneFile] = [], leftovers: [String] = []
-        for case let relative as String in walk {
-            if Task.isCancelled { break }
+        // The pool goes round each step, not the loop: the enumerator's
+        // names would otherwise pile up, 135 MB for 150,000 of them.
+        while let relative = autoreleasepool(invoking: { walk.nextObject() as? String }) {
+            if Cancellation.requested { break }
             let path = folder + "/" + relative
             if (relative as NSString).lastPathComponent.hasPrefix(tempPrefix) {
                 leftovers.append(path)
@@ -186,7 +218,7 @@ public enum CloneDedupe {
         var byHash: [String: [CloneFile]] = [:]
         for rivals in byStart.values where rivals.count > 1 {
             for file in rivals {
-                if Task.isCancelled { return [:] }
+                if Cancellation.requested { return [:] }
                 if let whole = read(file.path), whole.stamp == file.stamp { byHash[whole.hash, default: []].append(file) }
             }
         }

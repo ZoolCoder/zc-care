@@ -115,7 +115,7 @@ public enum AIClutter {
             var seen = 0
             for case let inner as URL in walk {
                 seen += 1
-                if seen > ProjectDependencies.touchedEntryCap || Task.isCancelled { return false }
+                if seen > ProjectDependencies.touchedEntryCap || Cancellation.requested { return false }
                 if let date = (try? inner.resourceValues(forKeys: [key]))?.contentModificationDate { newest = max(newest, date) }
             }
         }

@@ -52,8 +52,9 @@ final class Care {
     let store: Store
     var module: Module = .smartCare
     var scanning = false
-    /// Files came back from the Trash while a scan ran, which may not have seen them.
-    private var rescanAfterScan = false
+    /// The scans to run again once the running one ends: files came back
+    /// from the Trash while it ran, and it may not have seen them.
+    private var rescansAfterScan: Set<ActivityEntry.Rescan> = []
     /// Held from the first check to the end of a removal that asks first, so
     /// a second click cannot start the same flow while the first checks.
     private var removing = false
@@ -190,10 +191,10 @@ final class Care {
         restore()
         store.ignoreListChanged = { [weak self] in self?.applyIgnoreList() }
         store.spaceGrowth = { [weak self] in self?.recentGrowth }
-        // Files back from the Trash belong in the lists again.
-        store.putBackDone = { [weak self] in
+        // Files back from the Trash belong in their lists again.
+        store.putBackDone = { [weak self] kind in
             guard let self else { return }
-            if scanning { rescanAfterScan = true } else { Task { await self.scan() } }
+            if scanning { rescansAfterScan.formUnion(kind.rescans) } else { Task { await self.rescan(kind.rescans) } }
         }
     }
 
@@ -310,9 +311,10 @@ final class Care {
         scanning = true
         defer {
             scanning = false
-            if rescanAfterScan {
-                rescanAfterScan = false
-                Task { await scan() }
+            if !rescansAfterScan.isEmpty {
+                let scans = rescansAfterScan
+                rescansAfterScan = []
+                Task { await rescan(scans) }
             }
         }
         await store.connected()
@@ -330,10 +332,35 @@ final class Care {
         save()
     }
 
+    /// Runs again only the scans whose lists put-back files came from.
+    func rescan(_ scans: Set<ActivityEntry.Rescan>) async {
+        await withTaskGroup(of: Void.self) { group in
+            for scan in scans { group.addTask { await self.run(scan) } }
+        }
+        save()
+    }
+
+    private func run(_ scan: ActivityEntry.Rescan) async {
+        switch scan {
+        case .junk: await monitor.scan()
+        case .ai: await scanAI()
+        case .files: await scanFiles()
+        case .cleanup: await scanCleanup()
+        case .developer: await scanDeveloper()
+        case .apps: await loadApps()
+        case .agents: await loadAgents()
+        case .privacy: await loadBrowserTraces()
+        }
+    }
+
     // MARK: Last scan
 
     private static let saved = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("dev.zoolcoder.zccare/care.json")
+    /// What each dependency folder took at the last scan, to show it again
+    /// without reading a folder no install changed since.
+    private static let dependencySizes = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("dev.zoolcoder.zccare/dependency-sizes.json")
 
     /// Shows the last scan at once; the window starts a fresh one.
     private func restore() {
@@ -797,23 +824,22 @@ final class Care {
     // MARK: Developer
 
     /// Stale project dependencies and local AI models: both walk folders,
-    /// so they run off the main actor.
+    /// so they run on the walk threads.
     func scanDeveloper() async {
         guard !scanningDeveloper else { return }
         scanningDeveloper = true
         defer { scanningDeveloper = false }
         let home = NSHomeDirectory()
+        let cache = Self.dependencySizes
         async let stale = Task.detached(priority: .utility) {
-            let all = ProjectDependencies.all(roots: ProjectDependencies.roots(home: home))
+            let all = await Walks.run { ProjectDependencies.all(roots: ProjectDependencies.roots(home: home), cache: cache) }
             let found = ProjectDependencies.idle(all)
             let running = Set(ProjectDependencies.running(found, commands: await Monitor.commands()).map(\.id))
             return (found.filter { !running.contains($0.id) }, ProjectDependencies.active(all))
         }.value
-        async let found = Task.detached(priority: .utility) { AIModels.find(home: home) }.value
-        async let xcode = Task.detached(priority: .utility) { XcodeSpots.find(home: home) }.value
-        async let builds = Task.detached(priority: .utility) {
-            CargoBuilds.find(roots: ProjectDependencies.roots(home: home))
-        }.value
+        async let found = Walks.run { AIModels.find(home: home) }
+        async let xcode = Walks.run { XcodeSpots.find(home: home) }
+        async let builds = Walks.run { CargoBuilds.find(roots: ProjectDependencies.roots(home: home)) }
         async let usage: Void = scanDocker()
         async let outputs = findBuildOutputs()
         ((dependencies, activeBuilds), models, xcodeSpots, staleBuilds) = await (stale, found, xcode, builds)
@@ -980,11 +1006,15 @@ final class Care {
               store.busy == nil else { return }
         store.busy = "Removing \(title.lowercased())"
         defer { store.busy = nil }
-        let (failure, trashed) = await recycle(folders.map(\.url))
+        // The sizes listed may be the last scan's kept ones: the log gets
+        // what each takes as it goes.
+        let urls = folders.map(\.url)
+        let sizes = await Task.detached(priority: .userInitiated) { urls.map(DiskUsage.allocated) }.value
+        let (failure, trashed) = await recycle(urls)
         let gone = Set(folders.map(\.id))
         self[keyPath: list].removeAll { gone.contains($0.id) && !FileManager.default.fileExists(atPath: $0.url.path) }
         var log = RunLog(title: title, permanent: store.deletesPermanently)
-        log.add(folders.map { ($0.url, $0.size) }, trashed: trashed, failure: failure)
+        log.add(Array(zip(urls, sizes)), trashed: trashed, failure: failure)
         finish(log, kind: .developer, trashed: trashed)
     }
 
@@ -1098,9 +1128,7 @@ final class Care {
         let temp = "/private/tmp/claude-\(getuid())"
         let open = monitor.runningApps()
         let commands = await Monitor.commands()
-        aiJunk = await Task.detached(priority: .utility) {
-            AIClutter.find(home: home, claudeTemp: temp, open: open, commands: commands)
-        }.value
+        aiJunk = await Walks.run { AIClutter.find(home: home, claudeTemp: temp, open: open, commands: commands) }
         applyIgnoreList()
     }
 
@@ -1111,10 +1139,10 @@ final class Care {
         defer { scanningCleanup = false }
         let home = NSHomeDirectory()
         let minimum = Self.mailAttachment
-        (brokenPrefs, mailAttachments, trashBins) = await Task.detached(priority: .utility) {
+        (brokenPrefs, mailAttachments, trashBins) = await Walks.run {
             (BrokenPreferences.find(home: home), MailAttachments.find(home: home, minimum: minimum),
              TrashBins.find(home: home, volumes: TrashBins.mountedVolumes()))
-        }.value
+        }
         tempFolders = await findTempFolders() ?? []
         applyIgnoreList()
     }
@@ -1265,11 +1293,13 @@ final class Care {
         }
         // An open app is in use now, whatever Spotlight recorded.
         let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.standardizedFileURL.path })
-        await forEachConcurrently(found.map(\.url)) { url in
-            let item = NSMetadataItem(url: url)
-            let used = item?.value(forAttribute: "kMDItemLastUsedDate") as? Date
-            let added = item?.value(forAttribute: "kMDItemDateAdded") as? Date
-            return (url.path, DiskUsage.allocated(url), used, added, Architectures.intelOnly(url))
+        await forEachConcurrently(found.map(\.url), limit: Walks.width) { url in
+            await Walks.run {
+                let item = NSMetadataItem(url: url)
+                let used = item?.value(forAttribute: "kMDItemLastUsedDate") as? Date
+                let added = item?.value(forAttribute: "kMDItemDateAdded") as? Date
+                return (url.path, DiskUsage.allocated(url), used, added, Architectures.intelOnly(url))
+            }
         } each: { id, size, used, added, intel in
             guard let i = apps.firstIndex(where: { $0.id == id }) else { return }
             apps[i].size = size

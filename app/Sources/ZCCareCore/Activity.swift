@@ -6,6 +6,30 @@ public struct ActivityEntry: Codable, Sendable, Equatable {
         case junk = "System Junk", ai = "AI Clutter", files = "Personal Files", developer = "Developer"
         case apps = "Applications", maintenance = "Maintenance Tasks", privacy = "Browser Privacy"
         case cloud = "Cloud Downloads"
+
+        /// The scans whose lists what such an entry trashed came from: Put
+        /// Back runs only these again.
+        public var rescans: Set<Rescan> {
+            switch self {
+            case .junk: [.junk]
+            // AI caches and logs sit in the Free Up folders too.
+            case .ai: [.ai, .junk]
+            // Temp folders and Mail attachments are listed in Cleanup.
+            case .files: [.files, .cleanup]
+            case .developer: [.developer]
+            case .apps: [.apps]
+            // A broken launch agent is back in the startup list; a pruned tool cache is in none.
+            case .maintenance: [.agents]
+            case .privacy: [.privacy]
+            // Cloud Cleanup evicts downloads; nothing goes to the Trash.
+            case .cloud: []
+            }
+        }
+    }
+
+    /// A scan Put Back may run again.
+    public enum Rescan: Sendable, Hashable {
+        case junk, ai, files, cleanup, developer, apps, agents, privacy
     }
 
     public var date: Date

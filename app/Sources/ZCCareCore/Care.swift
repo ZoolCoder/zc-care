@@ -2,16 +2,9 @@ import Foundation
 
 /// What files and folders take on disk.
 public enum DiskUsage {
+    /// What it reads; a folder it cannot read in full counts as far as it got.
     public static func allocated(_ url: URL) -> Int64 {
-        let key = URLResourceKey.totalFileAllocatedSizeKey
-        var total = Int64((try? url.resourceValues(forKeys: [key]))?.totalFileAllocatedSize ?? 0)
-        guard let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [key],
-                                                         errorHandler: { _, _ in true }) else { return total }
-        for case let file as URL in files {
-            if Task.isCancelled { break }
-            total += Int64((try? file.resourceValues(forKeys: [key]))?.totalFileAllocatedSize ?? 0)
-        }
-        return total
+        DiskWalk.measure(url.path).allocated
     }
 }
 

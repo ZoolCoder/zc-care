@@ -409,7 +409,7 @@ private func write(_ url: URL, bytes: Int) throws {
     let spot = Junk(id: "t", title: "T", detail: "", path: dir.path, keep: ["kept"])
 
     #expect(spot.contents().map(\.name) == ["a", "b.bin"])
-    spot.empty(only: ["b.bin"], permanently: true)
+    spot.clear(only: ["b.bin"], permanently: true)
     #expect(spot.contents().map(\.name) == ["a"])
     #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("kept/y.bin").path))
 }
