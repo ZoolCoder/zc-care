@@ -164,7 +164,7 @@ final class Care {
     var scanningCloud = false
     var space: SpaceScan?
     var scanningSpace = false
-    @ObservationIgnored private var spaceRun: Task<CommandResult, any Error>?
+    @ObservationIgnored private var spaceRun: Task<SpaceNode?, Never>?
     var apps: [InstalledApp] = []
     /// Ids of Setapp and other-volume apps, read once per scan.
     var externalIDs: Set<String> = []
@@ -2150,28 +2150,20 @@ final class Care {
     private static let savedSpace = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("dev.zoolcoder.zccare/space.json")
 
-    /// du over the home folder, three levels down, on this volume only: it
-    /// takes minutes, so the last one stays on disk.
+    /// The home folder, three levels down, on this volume only: it takes
+    /// minutes, so the last one stays on disk.
     func scanSpace() async {
         guard !scanningSpace else { return }
         scanningSpace = true
         defer { scanningSpace = false }
         let home = NSHomeDirectory()
-        let run = Task { try await ProcessRunner(timeout: 900).run("/usr/bin/du", SpaceLens.arguments(root: home), env: [:]) }
+        let run = Task { await Walks.run { SpaceLens.measure(home) } }
         spaceRun = run
         defer { spaceRun = nil }
-        let r: CommandResult
-        do {
-            r = try await run.value
-        } catch is CancellationError {
-            return
-        } catch {
-            let why = (error as? CLIError)?.timedOut == true ? "took too long to measure \(home)" : "could not measure \(home): \(error.localizedDescription)"
-            store.message = Store.Message(text: "Space Lens \(why).", failed: true)
-            return
-        }
-        let text = r.output
-        guard let root = await Task.detached(operation: { SpaceLens.parse(du: text, root: home) }).value else {
+        let measured = await run.value
+        // A cancelled walk saw part of the tree; kept, it would pass for all of it.
+        guard !run.isCancelled else { return }
+        guard let root = measured else {
             store.message = Store.Message(text: "Space Lens could not read \(home).", failed: true)
             return
         }

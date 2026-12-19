@@ -57,6 +57,10 @@ struct SpaceLensView: View {
                                 HStack {
                                     Circle().fill(Sunburst.color(i, depth: 0)).frame(width: 9, height: 9)
                                     Text(child.name).lineLimit(1)
+                                    if child.unread == true {
+                                        Image(systemName: "exclamationmark.circle").font(.caption).foregroundStyle(.secondary)
+                                            .help("Some folders inside could not be read: it holds at least this much.")
+                                    }
                                     if let grew = care.space?.growth(of: child.path), grew >= SpaceScan.noticeable {
                                         Text("+" + Store.bytes(grew)).font(.caption).foregroundStyle(Theme.warning)
                                     }
@@ -108,7 +112,7 @@ struct SpaceLensView: View {
                     HeroArt(symbol: "chart.pie.fill", colors: Tint.blue, size: 110)
                     Text(care.scanningSpace ? "Measuring your home folder…" : "See what fills your home folder")
                         .font(.title2.weight(.bold))
-                    Text("du reads every folder; it takes a few minutes, and the result is kept.")
+                    Text("Space Lens reads every folder; it takes a few minutes, and the result is kept.")
                         .foregroundStyle(.secondary)
                     Spacer()
                 }

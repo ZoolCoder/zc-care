@@ -493,26 +493,16 @@ private func write(_ url: URL, bytes: Int) throws {
 }
 
 @Test func spaceLensBuildsATreeOfTheBiggest() {
-    let du = """
-    10\t/h/a/tiny
-    4000\t/h/a/big
-    5000\t/h/a
-    3000\t/h/b
-    9000\t/h
-    """
-    let root = SpaceLens.parse(du: du, root: "/h")
+    let sizes: [String: Int64] = ["/h/a/tiny": 10, "/h/a/big": 4000, "/h/a": 5000, "/h/b": 3000, "/h": 9000]
+    let measured = DiskWalk.FolderSizes(sizes: sizes, unread: ["/h/b", "/h"])
+    let root = SpaceLens.tree(measured, root: "/h")
 
-    #expect(root?.size == Int64(9000 * 1024))
+    #expect(root?.size == 9000)
     #expect(root?.children.map(\.name) == ["a", "b"])
     #expect(root?.find("/h/a")?.children.map(\.name) == ["big"])
-    #expect(SpaceLens.parse(du: du, root: "/elsewhere") == nil)
-}
-
-@Test func spaceLensStaysOutOfMediaLibraries() {
-    let args = SpaceLens.arguments(root: "/h")
-    #expect(args.last == "/h")
-    #expect(args.contains("*.photoslibrary"))
-    #expect(args.contains("*.musiclibrary"))
+    #expect(root?.find("/h/b")?.unread == true)
+    #expect(root?.find("/h/a")?.unread == nil)
+    #expect(SpaceLens.tree(measured, root: "/elsewhere") == nil)
 }
 
 @Test func uninstallRoutes() {

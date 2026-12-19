@@ -5,6 +5,8 @@ public struct SpaceNode: Codable, Sendable, Equatable, Identifiable {
     public var path: String
     public var size: Int64
     public var children: [SpaceNode]
+    /// Something inside could not be read: the folder holds at least its size.
+    public var unread: Bool?
 
     public var id: String { path }
     public var name: String { (path as NSString).lastPathComponent }
@@ -73,22 +75,21 @@ public enum SpaceLens {
     /// of slivers says less than its biggest few.
     static let smallest = 0.01
 
-    /// The `du` that measures `root`, three folders deep. It stays out of
-    /// the Photos and Music libraries: reading one makes macOS ask for
-    /// media access, and every later file check waits on the answer.
-    public static func arguments(root: String) -> [String] {
-        ["-k", "-d", "3", "-x"] + LargeFiles.appLibraries.flatMap { ["-I", "*" + $0] } + [root]
+    /// How many threads measure the home folder.
+    static let width = 8
+
+    /// The folder tree of `root`, three folders deep, on `root`'s volume
+    /// only. It stays out of the Photos and Music libraries: reading one
+    /// makes macOS ask for media access, and every later file check waits
+    /// on the answer. Nil when `root` cannot be read or the walk was cancelled.
+    public static func measure(_ root: String) -> SpaceNode? {
+        DiskWalk.folderSizes(root, depth: 3, skipping: LargeFiles.appLibraries, width: width)
+            .flatMap { tree($0, root: root) }
     }
 
-    /// `du -k -d N root`: a line per folder, in kilobytes, children before
-    /// their parent. Each folder keeps its biggest children.
-    public static func parse(du text: String, root: String, keep: Int = 14) -> SpaceNode? {
-        var sizes: [String: Int64] = [:]
-        for line in text.split(whereSeparator: \.isNewline) {
-            let f = line.split(separator: "\t", maxSplits: 1)
-            guard f.count == 2, let kb = Int64(f[0].trimmingCharacters(in: .whitespaces)) else { continue }
-            sizes[String(f[1])] = kb * 1024
-        }
+    /// The measured folders as a tree. Each folder keeps its biggest children.
+    static func tree(_ measured: DiskWalk.FolderSizes, root: String, keep: Int = 14) -> SpaceNode? {
+        let sizes = measured.sizes
         guard sizes[root] != nil else { return nil }
         var kids: [String: [String]] = [:]
         for path in sizes.keys where path != root {
@@ -101,25 +102,35 @@ public enum SpaceLens {
                 .sorted { (sizes[$0] ?? 0) > (sizes[$1] ?? 0) }
                 .prefix(keep)
                 .map(node)
-            return SpaceNode(path: path, size: size, children: Array(children))
+            return SpaceNode(path: path, size: size, children: Array(children),
+                             unread: measured.unread.contains(path) ? true : nil)
         }
         return node(root)
     }
 }
 
-/// A Space Lens scan, kept on disk: du over the home folder takes minutes.
-/// It keeps the scan before it too, to show what grew since.
+/// A Space Lens scan, kept on disk: measuring the home folder takes
+/// minutes. It keeps the scan before it too, to show what grew since.
 public struct SpaceScan: Codable, Sendable, Equatable {
     public var scannedAt: Date
     public var root: SpaceNode
     public var previousAt: Date?
     public var previousRoot: SpaceNode?
+    /// How the sizes were measured; nil for the scans du measured, which
+    /// counted folders' own blocks and only a file's data fork.
+    public var version: Int?
 
-    public init(scannedAt: Date, root: SpaceNode, previousAt: Date? = nil, previousRoot: SpaceNode? = nil) {
+    /// Scans of another version count differently, so a new scan is not
+    /// compared with them: what grew would be the counting.
+    public static let version = 2
+
+    public init(scannedAt: Date, root: SpaceNode, previousAt: Date? = nil, previousRoot: SpaceNode? = nil,
+                version: Int? = SpaceScan.version) {
         self.scannedAt = scannedAt
         self.root = root
         self.previousAt = previousAt
         self.previousRoot = previousRoot
+        self.version = version
     }
 
     /// Scans closer together than this are one baseline: a rescan an hour
@@ -130,7 +141,9 @@ public struct SpaceScan: Codable, Sendable, Equatable {
 
     /// A new scan after this one. It compares with this one, or with the
     /// baseline this one already had, when this one is newer than the gap.
+    /// A scan of another version gives way to a new baseline.
     public func followed(by root: SpaceNode, at date: Date = .now) -> SpaceScan {
+        guard version == Self.version else { return SpaceScan(scannedAt: date, root: root) }
         if date.timeIntervalSince(scannedAt) < Self.baselineGap, previousRoot != nil {
             return SpaceScan(scannedAt: date, root: root, previousAt: previousAt, previousRoot: previousRoot)
         }
@@ -138,9 +151,11 @@ public struct SpaceScan: Codable, Sendable, Equatable {
     }
 
     /// How much a folder grew since the previous scan; nil when either
-    /// scan did not reach it.
+    /// scan did not reach it, or the previous one could not read all of it
+    /// and this one could: what it had not read would pass for growth.
     public func growth(of path: String) -> Int64? {
-        guard let before = previousRoot?.find(path), let now = root.find(path) else { return nil }
+        guard let before = previousRoot?.find(path), let now = root.find(path),
+              before.unread != true || now.unread == true else { return nil }
         return now.size - before.size
     }
 
