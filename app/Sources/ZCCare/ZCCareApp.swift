@@ -89,15 +89,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 care.care.removedIDs.insert(String(leftover.dropFirst("leftovers ".count)))
             }
             if let first = ids.first { openAlert(first) } else { window.show() }
-        case _ where id.hasPrefix("care"): care.show()
-        case "vitals disk", "vitals trash": care.show(.cleanup)
-        case "vitals disk growth": care.show(.spaceLens)
-        case "vitals disk critical", "vitals disk falling": care.show(.developer)
+        case _ where id.hasPrefix("care"): care.show(.smartCare, results: true)
+        case "vitals disk", "vitals trash": care.show(.cleanup, results: true)
+        case "vitals disk growth": care.show(.spaceLens, results: true)
+        case "vitals disk critical", "vitals disk falling": care.show(.developer, results: true)
         case _ where id.hasPrefix("leftovers "):
             care.care.removedIDs.insert(String(id.dropFirst("leftovers ".count)))
             care.care.orphans = nil
             care.care.showLeftovers = true
-            care.show(.apps)
+            care.show(.apps, results: true)
         case _ where id.hasPrefix("vitals app "):
             store.tab = .mac
             store.macDetail = id.hasPrefix("vitals app cpu") ? .cpu : .memory
@@ -213,7 +213,7 @@ struct StatusLabel: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            Image(nsImage: BrandMark.template)
+            Image(nsImage: BrandMark.template).accessibilityLabel("ZC Care")
             if let title {
                 title.monospacedDigit()
             }
@@ -248,8 +248,17 @@ struct StatusLabel: View {
             }
         case .battery:
             return v.battery.map {
-                Text("\(Image(systemName: $0.charging ? "battery.100percent.bolt" : "battery.75percent")) \($0.percent)%")
+                Text("\(Image(systemName: $0.symbol)) \($0.percent)%")
             }
         }
+    }
+}
+
+extension Battery {
+    /// The menu bar and live tile use the same charge level.
+    var symbol: String {
+        if charging { return "battery.100percent.bolt" }
+        let level = [100, 75, 50, 25].first { percent >= $0 - 12 } ?? 0
+        return "battery.\(level)percent"
     }
 }

@@ -273,21 +273,26 @@ final class Care {
     var developer: Int64 { (dependencies + buildOutputs).reduce(0) { $0 + $1.size } + models.reduce(0) { $0 + $1.size } }
     var startup: [LaunchAgent] { agents.filter { $0.enabled && ($0.runAtLoad || $0.keepAlive) } }
 
-    /// A module opens on its intro until its Scan is pressed; those Smart
-    /// Care fills skip it once any scan has run.
+    /// Keep each illustrated landing page until its first visit to results.
+    /// Cached results remain available without starting a new scan.
     func showsIntro(_ m: Module) -> Bool {
-        guard !entered.contains(m) else { return false }
         switch m {
-        case .smartCare, .cleanup, .clutter, .apps, .performance, .developer: return scannedAt == nil && !scanning
-        case .spaceLens: return space == nil && !scanningSpace
-        case .cloud: return cloud == nil && !scanningCloud
-        case .protection: return true
-        case .workstation, .tools, .activity: return false
+        case .workstation, .tools, .activity: false
+        default: !entered.contains(m)
+        }
+    }
+
+    func hasResults(_ m: Module) -> Bool {
+        switch m {
+        case .smartCare, .cleanup, .clutter, .apps, .performance, .developer: scannedAt != nil
+        case .spaceLens: space != nil
+        case .cloud: cloud != nil
+        default: false
         }
     }
 
     /// The intro's Scan: leaves the intro and reads what the module shows.
-    /// Protection and Performance read on appearing.
+    /// Protection reads on appearing.
     func enter(_ m: Module) async {
         entered.insert(m)
         switch m {
@@ -302,7 +307,8 @@ final class Care {
         case .apps: await loadApps()
         case .spaceLens: await scanSpace()
         case .cloud: await scanCloud()
-        case .protection, .performance, .workstation, .tools, .activity: break
+        case .performance: await loadAgents()
+        case .protection, .workstation, .tools, .activity: break
         }
     }
 
@@ -1189,7 +1195,11 @@ final class Care {
     /// Opens a module, past its intro, scanning what it shows if nothing has.
     func open(_ m: Module) {
         module = m
-        if showsIntro(m) { Task { await enter(m) } }
+        if hasResults(m) {
+            entered.insert(m)
+        } else if showsIntro(m) {
+            Task { await enter(m) }
+        }
     }
 
     // MARK: AI Clutter

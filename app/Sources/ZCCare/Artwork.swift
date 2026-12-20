@@ -3,7 +3,10 @@ import SwiftUI
 /// The same object appears on a module's intro, in its header and in Smart Care.
 enum Artwork: String, CaseIterable {
     case cleanup, apps, protection, performance, clutter, brand, intelligence, search, package
-    case spaceLens, cloud, developer, workstation, tools, activity, smartCare, mail, complete
+    case spaceLens, cloud, developer, workstation, tools, activity, smartCare, mail, complete, zoolcoder
+
+    case introSmartCare, introCleanup, introProtection, introPerformance, introApps
+    case introClutter, introSpaceLens, introCloud, introDeveloper
 
     @MainActor private static let images: [Artwork: NSImage] = {
         // SwiftPM puts the resources beside the executable. The signed app
@@ -40,6 +43,21 @@ enum Artwork: String, CaseIterable {
 }
 
 extension Care.Module {
+    var illustration: Artwork {
+        switch self {
+        case .smartCare: .introSmartCare
+        case .cleanup: .introCleanup
+        case .protection: .introProtection
+        case .performance: .introPerformance
+        case .apps: .introApps
+        case .clutter: .introClutter
+        case .spaceLens: .introSpaceLens
+        case .cloud: .introCloud
+        case .developer: .introDeveloper
+        case .workstation, .tools, .activity: art
+        }
+    }
+
     var art: Artwork {
         switch self {
         case .smartCare: .smartCare
@@ -95,20 +113,24 @@ struct Aurora: View {
     var body: some View {
         let look = module.look
         let smart = module == .smartCare
-        let strength: Double = opaque || contrast == .increased ? 0.12 : (smart || vivid ? 0.9 : 0.48)
+        let solid = opaque || contrast == .increased
+        let intensity = solid ? 0.12 : vivid ? 1.0 : 0.57
+        let base = smart ? [Theme.hex(0x210A55), Theme.hex(0x270A58), Theme.hex(0x090333)] : look.floor
         ZStack {
             Theme.floor
-            LinearGradient(colors: smart ? [Theme.hex(0x351B4C), Theme.hex(0x140D34), Theme.hex(0x211239)]
-                           : look.floor, startPoint: .topLeading, endPoint: .bottomTrailing)
-                .opacity(strength)
+            LinearGradient(colors: base, startPoint: .topLeading, endPoint: .bottomTrailing)
+                .opacity(smart && !solid ? 1 : intensity * 0.82)
             GeometryReader { g in
                 let span = max(g.size.width, g.size.height)
-                RadialGradient(colors: [smart ? Theme.hex(0x871568) : look.glow, .clear],
-                               center: UnitPoint(x: 0.96, y: 0.04), startRadius: 0, endRadius: span * 0.63)
-                    .opacity(strength * (smart ? 0.88 : 0.44))
-                RadialGradient(colors: [smart ? Theme.hex(0x3635AD) : look.tint[0], .clear],
-                               center: UnitPoint(x: 0.25, y: 0.95), startRadius: 0, endRadius: span * 0.58)
-                    .opacity(strength * 0.32)
+                RadialGradient(colors: [smart ? Theme.hex(0xAB22C4) : look.glow, .clear],
+                               center: UnitPoint(x: 0.69, y: 0.02), startRadius: 0, endRadius: span * 0.64)
+                    .opacity(intensity * (smart ? 0.78 : 0.51))
+                RadialGradient(colors: [smart ? Theme.hex(0x8F29DD) : look.tint[0], .clear],
+                               center: UnitPoint(x: 0.03, y: 0.6), startRadius: 0, endRadius: span * 0.55)
+                    .opacity(intensity * (smart ? 0.57 : 0.28))
+                RadialGradient(colors: [smart ? Theme.hex(0xE02A9D) : look.glow, .clear],
+                               center: UnitPoint(x: 0.41, y: 0.49), startRadius: 0, endRadius: span * 0.3)
+                    .opacity(vivid && !solid ? 0.28 : 0)
             }
         }
         .ignoresSafeArea()

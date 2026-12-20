@@ -2,20 +2,17 @@ import AppKit
 import SwiftUI
 import ZCCareCore
 
-/// The panel under the bar. Its home is the Mac's vitals, with nothing above
-/// the grade, as CleanMyMac's menu draws it; coverage, updates, the doctor's
-/// findings and services are pages the footer's Mac menu opens.
+/// Both menu bar hosts share this layout and the same live readings.
 struct PanelView: View {
     @Bindable var store: Store
 
     var body: some View {
-        let home = store.setupProblem == nil && store.snapshot != nil && store.tab == .mac
         VStack(alignment: .leading, spacing: 10) {
-            if !home { Header(store: store) }
+            Header(store: store)
             if let problem = store.setupProblem {
                 SetupCard(problem: problem, setup: store.needsConfig ? store.openSetup : nil, choose: store.chooseConfig)
             } else if let snapshot = store.snapshot {
-                if !home { Tabs(store: store, snapshot: snapshot, system: store.system) }
+                Tabs(store: store, snapshot: snapshot)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         ForEach(snapshot.errors, id: \.self) { Text($0).font(.caption).foregroundStyle(Theme.bad) }
@@ -29,14 +26,15 @@ struct PanelView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                // The home has the header's and the tabs' room too.
-                .frame(height: home ? 540 : 440)
+                .id(store.tab)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: store.message != nil || store.busy != nil ? 383 : 437)
             } else {
                 ProgressView("Reading this Mac…").frame(maxWidth: .infinity, minHeight: 200)
             }
             StatusLine(store: store)
             Rectangle().fill(Theme.rim).frame(height: 1).padding(.horizontal, -14)
-            Footer(store: store, home: home)
+            Footer(store: store)
         }
         .padding(14)
         .frame(width: 430)
@@ -52,36 +50,42 @@ struct PanelView: View {
 private struct Header: View {
     let store: Store
 
-    var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            GlassIcon(.brand, size: 34)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text("ZC Care").font(.headline)
-                    Image(systemName: icon).font(.caption).foregroundStyle(tint)
-                }
-                Text(store.statusSummary).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Smart Care") { store.openCare?(nil) }
-                .controlSize(.small)
-                .disabled(store.setupProblem != nil)
-                .help("Open ZC Care's Smart Care")
-            RefreshButton(store: store)
+    private var artwork: Artwork {
+        guard store.setupProblem == nil, store.snapshot != nil else { return .zoolcoder }
+        switch store.tab {
+        case .mac, .overview: return .zoolcoder
+        case .updates: return .apps
+        case .health: return .protection
+        case .services: return .tools
         }
     }
 
-    private var icon: String {
-        if store.setupProblem != nil { return "exclamationmark.circle.fill" }
-        if store.snapshot == nil { return "ellipsis.circle.fill" }
-        return store.attention == 0 ? "checkmark.seal.fill" : "exclamationmark.triangle.fill"
+    var body: some View {
+        HStack(spacing: 11) {
+            GlassIcon(artwork, size: 43)
+            VStack(alignment: .leading, spacing: 2) {
+                if store.tab == .mac, store.snapshot != nil, store.setupProblem == nil {
+                    let vitals = store.monitor.vitals
+                    let grade = vitals.grade(insecure: store.insecure)
+                    HStack(spacing: 7) {
+                        Text("Mac Health")
+                        Text(vitals.memory == nil ? "…" : grade.rawValue)
+                            .foregroundStyle(vitals.memory == nil ? Color.secondary : grade.color)
+                    }
+                    Text(store.monitor.model).font(.callout).foregroundStyle(.white.opacity(0.76))
+                } else {
+                    Text(store.setupProblem != nil || store.snapshot == nil ? "ZC Care" : store.tab.rawValue)
+                    if !store.statusSummary.isEmpty {
+                        Text(store.statusSummary).font(.caption).foregroundStyle(.white.opacity(0.76))
+                    }
+                }
+            }
+            .font(.system(size: 18, weight: .bold))
+            .lineLimit(1).minimumScaleFactor(0.8)
+            Spacer(minLength: 0)
+            RefreshButton(store: store)
+        }
     }
-
-    private var tint: Color {
-        if store.setupProblem != nil || store.snapshot == nil { return .secondary }
-        return store.attention == 0 ? Theme.good : Theme.warning
-    }
-
 }
 
 private struct RefreshButton: View {
@@ -121,36 +125,38 @@ extension Store {
 private struct Tabs: View {
     @Bindable var store: Store
     let snapshot: Snapshot
-    let system: SystemUpdates
 
     var body: some View {
         HStack(spacing: 4) {
             ForEach(Store.Tab.allCases, id: \.self) { tab in
-                Button { store.tab = tab } label: {
+                Button {
+                    if tab == .mac { store.macDetail = nil }
+                    store.tab = tab
+                } label: {
                     HStack(spacing: 4) {
                         Text(tab.rawValue)
-                        if let n = count(tab), n > 0 {
+                        let n = store.pending(tab, snapshot: snapshot)
+                        if n > 0 {
                             Text("\(n)")
                                 .font(.caption2.monospacedDigit().weight(.bold))
                                 .foregroundStyle(Theme.warning)
                         }
                     }
-                    .font(.callout.weight(store.tab == tab ? .semibold : .regular))
+                    .font(.system(size: 12, weight: store.tab == tab ? .semibold : .medium))
+                    .lineLimit(1).minimumScaleFactor(0.78)
+                    .padding(.horizontal, 5)
                     .padding(.vertical, 5)
                     .frame(maxWidth: .infinity)
-                    .foregroundStyle(store.tab == tab ? Color.white : Color.white.opacity(0.65))
+                    .foregroundStyle(store.tab == tab ? Color.white : Color.white.opacity(0.82))
                     .background(RoundedRectangle(cornerRadius: 7).fill(store.tab == tab ? Theme.selected : .clear))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(store.tab == tab ? .isSelected : [])
             }
         }
-        .padding(3)
-        .modifier(Card())
-    }
-
-    private func count(_ tab: Store.Tab) -> Int? {
-        store.pending(tab, snapshot: snapshot)
+        .padding(4)
+        .background(GlassSurface(radius: 11))
     }
 }
 
@@ -875,27 +881,22 @@ private struct StatusLine: View {
 
 private struct Footer: View {
     @Bindable var store: Store
-    /// The home has no header, so its refresh lives here.
-    let home: Bool
-
     var body: some View {
-        ZStack {
+        HStack(spacing: 8) {
+            pages
+            settings
+            Spacer()
             Button("Open ZC Care") { store.openCare?(nil) }
                 .buttonStyle(.plain)
-                .font(.callout.weight(.medium))
+                .font(.callout.weight(.semibold))
                 .disabled(store.busy != nil || store.setupProblem != nil)
-            HStack(spacing: 6) {
-                pages
-                if home { RefreshButton(store: store) }
-                Spacer()
-                Button { store.openCare?(.smartCare) } label: {
-                    Image(systemName: "sparkles").accessibilityLabel("Smart Care")
-                }
-                .buttonStyle(.icon)
-                .disabled(store.setupProblem != nil)
-                .help("Open Smart Care")
-                settings
+            Spacer()
+            Button { store.openCare?(.smartCare) } label: {
+                Label("Smart Care", systemImage: "sparkles")
             }
+            .buttonStyle(AuroraAction(compact: true))
+            .disabled(store.setupProblem != nil)
+            .help("Open Smart Care")
         }
     }
 
@@ -912,15 +913,15 @@ private struct Footer: View {
                 }
                 Divider()
                 Group {
-                    Button("Plan") {
+                    Button("Plan", systemImage: "list.clipboard") {
                         store.tab = .overview
                         Task { await store.showPlan() }
                     }
-                    Button("Apply…") { Task { await store.apply() } }
+                    Button("Apply…", systemImage: "checkmark.circle") { Task { await store.apply() } }
                 }
                 .disabled(store.busy != nil)
             } label: {
-                Image(systemName: "laptopcomputer").accessibilityLabel(waiting ? "Pages, something needs doing" : "Pages")
+                Image(systemName: "ellipsis").accessibilityLabel(waiting ? "Pages, something needs doing" : "Pages")
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -936,9 +937,9 @@ private struct Footer: View {
     private var settings: some View {
         IconTile {
             Menu {
-                Button("Settings…") { store.openSettings?() }.keyboardShortcut(",")
+                Button("Settings…", systemImage: "gearshape") { store.openSettings?() }.keyboardShortcut(",")
                 Divider()
-                Button("Quit ZC Care") { NSApp.terminate(nil) }.keyboardShortcut("q")
+                Button("Quit ZC Care", systemImage: "power") { NSApp.terminate(nil) }.keyboardShortcut("q")
             } label: {
                 Image(systemName: "gearshape").accessibilityLabel("Settings")
             }

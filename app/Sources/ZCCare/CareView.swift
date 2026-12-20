@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import ZCCareCore
 
-/// The Care window: CleanMyMac's Smart Care, over this Mac and its
+/// The Care window for this Mac and its
 /// zc-care config. A sidebar of modules, glass cards, a round button.
 @MainActor
 final class CareWindow: NSObject, NSWindowDelegate {
@@ -13,13 +13,16 @@ final class CareWindow: NSObject, NSWindowDelegate {
         care = Care(store: store)
     }
 
-    func show(_ module: Care.Module? = nil) {
+    func show(_ module: Care.Module? = nil, results: Bool = false) {
         if let module { care.module = module }
+        if results { care.open(care.module) }
         let window = self.window ?? make()
         self.window = window
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
-        if !care.fresh, !care.scanning { Task { await care.scan() } }
+        if !results, !care.showsIntro(care.module), !care.fresh, !care.scanning {
+            Task { await care.scan() }
+        }
     }
 
     private func make() -> NSWindow {
@@ -90,7 +93,8 @@ struct CareView: View {
         .tint(Theme.accent)
         .buttonStyle(PillButtonStyle())
         .background(Aurora(module: care.module, vivid: care.showsIntro(care.module)))
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: care.module)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: care.module)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: care.showsIntro(care.module))
         .ignoresSafeArea()
     }
 }
@@ -130,13 +134,28 @@ struct ModuleLook {
 }
 
 extension Care.Module {
+    var sidebarSymbol: String {
+        switch self {
+        case .smartCare: "desktopcomputer"
+        case .cleanup: "opticaldiscdrive.fill"
+        case .protection: "hand.raised.fill"
+        case .performance: "bolt.fill"
+        case .apps: "app.badge.fill"
+        case .clutter: "folder.fill"
+        case .spaceLens: "internaldrive.fill"
+        case .tools: "square.3.layers.3d"
+        case .activity: "chart.line.uptrend.xyaxis"
+        default: symbol
+        }
+    }
+
     var look: ModuleLook {
         switch self {
         case .smartCare:
             ModuleLook(floor: [rgb(0.22, 0.05, 0.36), rgb(0.42, 0.08, 0.52), rgb(0.62, 0.12, 0.58)], glow: rgb(1, 0.35, 0.8),
                        tint: Tint.pink, title: "Smart Care", pitch: "Quick maintenance that takes care of the essentials.",
-                       features: [("magnifyingglass", "Junk and Clutter Scan"), ("arrow.down.circle.fill", "Homebrew Updates"),
-                                  ("checkmark.shield.fill", "Health Check")])
+                       features: [("magnifyingglass", "Quick Scan"), ("arrow.down.circle.fill", "Package Updates"),
+                                  ("checkmark.shield.fill", "Security Check")])
         case .cleanup:
             ModuleLook(floor: [rgb(0.03, 0.22, 0.12), rgb(0.06, 0.36, 0.16), rgb(0.22, 0.42, 0.08)], glow: rgb(0.3, 0.9, 0.45),
                        tint: Tint.green, title: "Junk Cleanup", pitch: "Clear caches, logs and build output to win back free space.",
@@ -198,16 +217,10 @@ private struct Sidebar: View {
     @Environment(\.accessibilityReduceTransparency) private var opaque
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 8) {
-                GlassIcon(.brand, size: 28)
-                Text("ZC Care").font(.system(size: 17, weight: .bold))
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 34)
-            .padding(.bottom, 14)
+        VStack(alignment: .leading, spacing: 3) {
+            Spacer().frame(height: 40)
             ForEach(Array(Care.Module.modules.enumerated()), id: \.element) { i, m in
-                if m == .developer { Divider().padding(.vertical, 5) }
+                if m == .developer { Spacer().frame(height: 12) }
                 row(m, key: KeyEquivalent(Character("\(i + 1)")))
             }
             ForEach(Care.Module.extras) { row($0) }
@@ -220,17 +233,20 @@ private struct Sidebar: View {
                 care.store.openSettings?()
             }
         }
-        .padding(10)
-        .padding(.bottom, 8)
-        .frame(width: 196)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .frame(width: 208)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(opaque ? Theme.sidebar : Color.white.opacity(0.065))
-        .overlay(alignment: .trailing) { Rectangle().fill(Theme.divider).frame(width: 1) }
+        .background(opaque ? Theme.sidebar : Color.clear)
+        .overlay(alignment: .trailing) {
+            LinearGradient(colors: [.clear, .white.opacity(0.13), .clear], startPoint: .top, endPoint: .bottom)
+                .frame(width: 1)
+        }
     }
 
     /// The first nine modules open with ⌘1 to ⌘9, as tabs do.
     private func row(_ m: Care.Module, key: KeyEquivalent? = nil) -> some View {
-        SidebarRow(title: m.rawValue, symbol: m.symbol, badge: badge(m), selected: care.module == m) {
+        SidebarRow(title: m.rawValue, symbol: m.sidebarSymbol, accent: m.look.tint[0], badge: badge(m), selected: care.module == m) {
             care.module = m
         }
         .keyboardShortcut(key.map { KeyboardShortcut($0) })
@@ -265,6 +281,7 @@ private struct Sidebar: View {
 private struct SidebarRow: View {
     let title: String
     let symbol: String
+    var accent: Color = Theme.accent
     let badge: String?
     let selected: Bool
     let action: () -> Void
@@ -272,17 +289,27 @@ private struct SidebarRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol.replacingOccurrences(of: ".fill", with: "")).frame(width: 20)
-                Text(title).lineLimit(1).frame(height: 22)
+            HStack(spacing: 14) {
+                Image(systemName: symbol)
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(LinearGradient(colors: selected ? [.white, accent] : [.white, .white.opacity(0.55)],
+                                                    startPoint: .top, endPoint: .bottom))
+                    .shadow(color: (selected ? accent : .black).opacity(0.28), radius: 3, y: 2)
+                    .frame(width: 23)
+                Text(title).lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .font(.system(size: 14, weight: selected ? .semibold : .regular))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 8)
-                .fill(selected ? Theme.selected : Color.white.opacity(over ? 0.07 : 0)))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.white.opacity(selected ? 0.16 : 0)))
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 13)
+            .frame(height: 36)
+            .background {
+                if selected {
+                    GlassSurface(tint: accent.opacity(0.34), radius: 13)
+                } else if over {
+                    RoundedRectangle(cornerRadius: 13).fill(.white.opacity(0.075))
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

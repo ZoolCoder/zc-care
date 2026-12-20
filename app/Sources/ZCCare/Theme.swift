@@ -11,8 +11,8 @@ enum Theme {
     static let floor = hex(0x100E27)
     static let sidebar = hex(0x211731)
     static let selected = hex(0x7450A9)
-    static let card = hex(0x302847).opacity(0.76)
-    static let rim = Color.white.opacity(0.13)
+    static let card = Color.white.opacity(0.075)
+    static let rim = Color.white.opacity(0.10)
     static let divider = Color.white.opacity(0.14)
     static let radius: CGFloat = 15
 
@@ -41,7 +41,8 @@ struct Card: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .background(RoundedRectangle(cornerRadius: Theme.radius).fill(opaque || contrast == .increased ? Theme.sidebar : Theme.card))
+            .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
+                .fill(opaque || contrast == .increased ? Theme.sidebar : Theme.card))
             .overlay(RoundedRectangle(cornerRadius: Theme.radius)
                 .strokeBorder(selected ? Theme.accent : contrast == .increased ? .white.opacity(0.55) : Theme.rim))
     }

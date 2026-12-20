@@ -34,7 +34,7 @@ struct GlassSurface: View {
         let solid = opaque || contrast == .increased
         ZStack {
             if solid { shape.fill(Theme.sidebar) }
-            shape.fill(LinearGradient(colors: [.white.opacity(selected ? 0.055 : 0.16), .white.opacity(0.06)],
+            shape.fill(LinearGradient(colors: [.white.opacity(selected ? 0.055 : 0.125), .white.opacity(0.06)],
                                       startPoint: .topLeading, endPoint: .bottomTrailing))
             shape.fill(LinearGradient(colors: [tint.opacity(selected ? 0.50 : 0.08), tint.opacity(selected ? 0.82 : 0.18)],
                                       startPoint: .bottomLeading, endPoint: .topTrailing))
@@ -42,8 +42,8 @@ struct GlassSurface: View {
                 shape.fill(LinearGradient(colors: [.white.opacity(0.09), .clear, Theme.floor.opacity(0.24)],
                                           startPoint: .top, endPoint: .bottom))
             }
-            shape.strokeBorder(LinearGradient(colors: [.white.opacity(solid ? 0.65 : selected ? 0.5 : 0.27),
-                                                       .white.opacity(solid ? 0.35 : 0.1), .white.opacity(0.24)],
+            shape.strokeBorder(LinearGradient(colors: [.white.opacity(solid ? 0.65 : selected ? 0.5 : 0.22),
+                                                       .white.opacity(solid ? 0.35 : 0.045), .white.opacity(0.12)],
                                               startPoint: .topLeading, endPoint: .bottomTrailing))
         }
         .allowsHitTesting(false)
@@ -59,14 +59,15 @@ struct Glass: ViewModifier {
 }
 
 struct AuroraAction: ButtonStyle {
+    var compact = false
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 19, weight: .semibold))
+            .font(.system(size: compact ? 12 : 19, weight: .semibold))
             .foregroundStyle(Theme.floor)
-            .frame(minWidth: 200, minHeight: 50)
-            .padding(.horizontal, 28)
+            .frame(minWidth: compact ? 0 : 200, minHeight: compact ? 30 : 50)
+            .padding(.horizontal, compact ? 14 : 28)
             .background(Capsule(style: .circular).fill(LinearGradient(colors: [Theme.hex(0xF0DFFF), Theme.hex(0xC7A1FA)],
                                                        startPoint: .top, endPoint: .bottom)))
             .overlay(Capsule(style: .circular).strokeBorder(.white.opacity(0.55)))
@@ -110,8 +111,8 @@ struct CareHeader: View {
         HStack(spacing: 12) {
             GlassIcon(module.art, size: 50, fallback: module.symbol)
             VStack(alignment: .leading, spacing: 4) {
-                Text(module.rawValue).font(.system(size: 26, weight: .bold))
-                Text(subtitle).font(.callout).foregroundStyle(.secondary)
+                Text(module.rawValue).font(.system(size: 28, weight: .semibold)).tracking(-0.45)
+                Text(subtitle).font(.system(size: 13)).foregroundStyle(.white.opacity(0.75))
             }
             Spacer()
             if busy { ProgressView().controlSize(.small) }
@@ -255,7 +256,7 @@ struct CareSection<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let title { Text(title).font(.title3.weight(.semibold)) }
+            if let title { Text(title).font(.system(size: 16, weight: .semibold)) }
             VStack(alignment: .leading, spacing: 0) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(6)

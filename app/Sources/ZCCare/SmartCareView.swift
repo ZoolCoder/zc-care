@@ -86,7 +86,14 @@ struct SmartCareView: View {
 
     private var toolbar: some View {
         HStack {
-            Text("Smart Care").font(.system(size: 18, weight: .semibold))
+            Button { care.entered.remove(.smartCare) } label: {
+                Label("Smart Care", systemImage: "chevron.left")
+                    .font(.system(size: 17, weight: .semibold))
+            }
+            .buttonStyle(.plain)
+            .disabled(care.smartBusy)
+            .help("Back to Smart Care")
+            .keyboardShortcut("[")
             Spacer()
             if care.scanning { ProgressView().controlSize(.small).accessibilityLabel("Scanning") }
             Button { Task { await care.scan() } } label: {

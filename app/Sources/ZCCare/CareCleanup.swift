@@ -9,22 +9,18 @@ struct CleanupView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            CareHeader(module: .cleanup, subtitle: "Caches, logs, build output and what AI tools leave behind",
+            CareHeader(module: .cleanup, subtitle: "\(Store.bytes(care.junk + care.aiBeyondJunk)) to clean",
                    busy: care.monitor.scanning || care.scanningAI || care.scanningCleanup,
                    action: ("Rescan", { Task { await care.enter(.cleanup) } }))
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("\(Store.bytes(care.junk + care.aiBeyondJunk)) to clean")
-                        .font(.system(size: 26, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
                     HStack(spacing: 14) {
-                        ResultCard(title: "System Junk", symbol: "trash.fill", colors: Tint.green,
+                        ResultCard(title: "System Junk", art: .introCleanup, tint: Theme.good,
                                    figure: care.junk == 0 ? "All clear" : Store.bytes(care.junk), detail: "Caches, logs and build output",
                                    working: care.monitor.scanning && care.junk == 0,
                                    link: care.junk > 0 && care.store.busy == nil ? ("Clean All", { Task { await care.cleanAll() } }) : nil)
-                        ResultCard(title: "AI Clutter", symbol: "brain.head.profile", colors: Tint.violet,
-                                   figure: care.ai == 0 ? "All clear" : Store.bytes(care.ai), detail: "Temp files, old versions, caches and logs of AI tools",
+                        ResultCard(title: "AI Clutter", art: .intelligence, tint: Theme.violet,
+                                   figure: care.ai == 0 ? "All clear" : Store.bytes(care.ai), detail: "AI caches, logs and old versions",
                                    working: care.scanningAI && care.ai == 0,
                                    link: care.ai > 0 && care.store.busy == nil ? ("Clean All", { Task { await care.cleanAI(care.aiJunk) } }) : nil)
                     }

@@ -1,6 +1,6 @@
 // Draws ZC Care's icons from the ZoolCoder mark, icon/mark.svg (a copy of
 // website-zoolcoder's public/logo/mark.svg): AppIcon.icns, the mark on an
-// electric blue squircle, and MenuBarMark.pdf, a template for the menu bar.
+// electric blue squircle. The smaller pinwheel is drawn in menu-mark.swift.
 // Usage: swift icon/make-icon.swift OUT_DIR; `make app-icon` runs it.
 import AppKit
 
@@ -130,14 +130,4 @@ iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
 iconutil.arguments = ["-c", "icns", iconset.path, "-o", out.appendingPathComponent("AppIcon.icns").path]
 try iconutil.run()
 iconutil.waitUntilExit()
-
-// The menu bar's mark: 18 points, black, as a template; macOS tints it.
-var page = CGRect(x: 0, y: 0, width: 18, height: 18)
-let pdf = NSMutableData()
-let pdfCtx = CGContext(consumer: CGDataConsumer(data: pdf)!, mediaBox: &page, nil)!
-pdfCtx.beginPDFPage(nil)
-drawMark(pdfCtx, in: page.insetBy(dx: 1, dy: 1), colors: [color(0x000000), color(0x000000)])
-pdfCtx.endPDFPage()
-pdfCtx.closePDF()
-try pdf.write(to: out.appendingPathComponent("MenuBarMark.pdf"))
-print("wrote \(out.path)/AppIcon.icns and MenuBarMark.pdf")
+print("wrote \(out.path)/AppIcon.icns")

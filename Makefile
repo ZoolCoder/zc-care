@@ -64,6 +64,7 @@ app: build
 # Redraws the app's icons from app/icon/mark.svg.
 app-icon:
 	swift app/icon/make-icon.swift app/Resources
+	swift app/icon/menu-mark.swift app/Resources app/Sources/ZCCare/GlassIcons
 
 app-test:
 	swift test --package-path app
