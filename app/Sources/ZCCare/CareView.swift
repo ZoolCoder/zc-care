@@ -13,14 +13,20 @@ final class CareWindow: NSObject, NSWindowDelegate {
         care = Care(store: store)
     }
 
-    func show(_ module: Care.Module? = nil, results: Bool = false) {
-        if let module { care.module = module }
-        if results { care.open(care.module) }
+    /// A Dock click restores this window without restarting a scan or changing modules.
+    func bringForward() {
         let window = self.window ?? make()
         self.window = window
         NSApp.activate()
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
-        if !results, !care.showsIntro(care.module), !care.fresh, !care.scanning {
+    }
+
+    func show(_ module: Care.Module? = nil, results: Bool = false) {
+        if let module { care.module = module }
+        if results { care.open(care.module) }
+        bringForward()
+        if !results, care.module != .cleanup, !care.showsIntro(care.module), !care.fresh, !care.scanning {
             Task { await care.scan() }
         }
     }
@@ -30,6 +36,7 @@ final class CareWindow: NSObject, NSWindowDelegate {
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: true)
         window.title = "ZC Care"
+        window.collectionBehavior.insert(.fullScreenPrimary)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
@@ -51,13 +58,27 @@ struct CareView: View {
     @Bindable var care: Care
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var showingCleanup: Bool { care.module == .smartCare && care.cleanupRun != nil }
+    private var showingResults: Bool { care.module == .smartCare && !care.showsIntro(.smartCare) }
+    private var showingReview: Bool { care.module == .smartCare && care.smartSection != nil && !care.showsIntro(.smartCare) }
+    private var showingScan: Bool { care.module == .smartCare && care.scanning && !care.showsIntro(.smartCare) }
+
     var body: some View {
         HStack(spacing: 0) {
-            Sidebar(care: care)
+            Sidebar(care: care, compact: showingResults || showingCleanup || ([Care.Module.cleanup, .spaceLens].contains(care.module) && !care.showsIntro(care.module)))
             VStack(spacing: 0) {
                 if care.store.accessLost { AccessLostBanner(store: care.store) }
                 Group {
-                    if care.showsIntro(care.module) {
+                    if showingCleanup, let run = care.cleanupRun {
+                        SmartCleanupView(care: care, run: run)
+                            .transition(reduceMotion ? .identity : .opacity)
+                    } else if showingScan {
+                        SmartScanView(care: care)
+                            .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.98)))
+                    } else if showingReview, let section = care.smartSection {
+                        SmartReviewView(care: care, section: section)
+                            .transition(reduceMotion ? .identity : .opacity)
+                    } else if care.showsIntro(care.module) {
                         ModuleIntro(care: care, module: care.module)
                     } else {
                         switch care.module {
@@ -78,8 +99,10 @@ struct CareView: View {
                 }
                 // minHeight 0: a module taller than the window must not push the window's content.
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
-                if care.store.busy != nil || care.store.message != nil {
-                    Toast(store: care.store).padding(.bottom, 10)
+                if (care.store.busy != nil || care.store.message != nil),
+                   (!showingCleanup || care.store.cancelBusy != nil || care.cleanupRun?.finished == true),
+                   care.module != .cleanup || care.standaloneRun?.finished != false {
+                    Toast(store: care.store).padding(.bottom, care.module == .cleanup && care.cleanupCategory != nil ? 80 : 10)
                 }
             }
         }
@@ -92,7 +115,24 @@ struct CareView: View {
         }
         .tint(Theme.accent)
         .buttonStyle(PillButtonStyle())
-        .background(Aurora(module: care.module, vivid: care.showsIntro(care.module)))
+        .background {
+            Aurora(module: showingCleanup ? .cleanup : care.module,
+                   vivid: showingCleanup || showingScan || care.module == .spaceLens || care.module == .cleanup || care.showsIntro(care.module))
+            if care.module == .spaceLens && !care.showsIntro(.spaceLens) {
+                LinearGradient(colors: [Theme.hex(0x110B2C), Theme.hex(0x180A38), Theme.hex(0x300960)],
+                               startPoint: .top, endPoint: .bottom)
+                RadialGradient(colors: [Theme.hex(0x640CE2).opacity(0.56), .clear],
+                               center: UnitPoint(x: 0.15, y: 0.83), startRadius: 0, endRadius: 525)
+            }
+            if showingCleanup || care.module == .cleanup {
+                RadialGradient(colors: [Theme.hex(0x9DB917).opacity(0.42), .clear],
+                               center: .topTrailing, startRadius: 0, endRadius: 620)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: showingCleanup)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: showingReview)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.36), value: showingScan)
         .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: care.module)
         .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: care.showsIntro(care.module))
         .ignoresSafeArea()
@@ -160,7 +200,7 @@ extension Care.Module {
             ModuleLook(floor: [rgb(0.03, 0.22, 0.12), rgb(0.06, 0.36, 0.16), rgb(0.22, 0.42, 0.08)], glow: rgb(0.3, 0.9, 0.45),
                        tint: Tint.green, title: "Junk Cleanup", pitch: "Clear caches, logs and build output to win back free space.",
                        features: [("trash.fill", "System Junk"), ("brain.head.profile", "AI Clutter"),
-                                  ("hammer.fill", "Developer Caches"), ("xmark.bin.fill", "Trash Bins")])
+                                  ("paperclip", "Mail Attachments"), ("xmark.bin.fill", "Trash Bins")])
         case .protection:
             ModuleLook(floor: [rgb(0.40, 0.04, 0.32), rgb(0.58, 0.10, 0.48), rgb(0.36, 0.02, 0.22)], glow: rgb(1, 0.35, 0.75),
                        tint: Tint.pink, title: "Protection", pitch: "Check your Mac for risky settings and apps that run unseen.",
@@ -182,9 +222,10 @@ extension Care.Module {
                        features: [("folder.fill", "Large Files"), ("doc.on.doc.fill", "Duplicates"),
                                   ("arrow.down.circle.fill", "Old Downloads"), ("opticaldiscdrive.fill", "Installers")])
         case .spaceLens:
-            ModuleLook(floor: [rgb(0.14, 0.04, 0.36), rgb(0.24, 0.06, 0.50), rgb(0.32, 0.10, 0.58)], glow: rgb(0.55, 0.35, 1),
-                       tint: Tint.violet, title: "Space Lens", pitch: "See what fills your home folder and clear the biggest at once.",
-                       features: [("chart.pie.fill", "Visual Storage Map"), ("folder.fill", "Large Folders Overview")])
+            ModuleLook(floor: [rgb(0.065, 0.03, 0.16), rgb(0.14, 0.045, 0.30), rgb(0.23, 0.045, 0.46)], glow: rgb(0.44, 0.08, 0.85),
+                       tint: Tint.violet, title: "Space Lens", pitch: "See what takes up space on your Mac and explore your largest folders.",
+                       features: [("circle.hexagongrid.fill", "Visual Storage Map"), ("eye.fill", "Hidden Files"),
+                                  ("folder.fill", "Large Folders Overview")])
         case .cloud:
             ModuleLook(floor: [rgb(0.05, 0.16, 0.42), rgb(0.10, 0.30, 0.62), rgb(0.16, 0.42, 0.72)], glow: rgb(0.4, 0.7, 1),
                        tint: Tint.blue, title: "Cloud Cleanup", pitch: "Free the space your cloud files take here and keep them in the cloud.",
@@ -213,6 +254,7 @@ private func rgb(_ r: Double, _ g: Double, _ b: Double) -> Color { Color(red: r,
 
 private struct Sidebar: View {
     @Bindable var care: Care
+    let compact: Bool
 
     @Environment(\.accessibilityReduceTransparency) private var opaque
 
@@ -226,16 +268,16 @@ private struct Sidebar: View {
             ForEach(Care.Module.extras) { row($0) }
             Spacer(minLength: 4)
             Divider().padding(.vertical, 4)
-            SidebarRow(title: "Menu Panel", symbol: "menubar.rectangle", badge: nil, selected: false) {
+            SidebarRow(compact: compact, title: "Menu Panel", symbol: "menubar.rectangle", badge: nil, selected: false) {
                 NSApp.sendAction(#selector(AppDelegate.showPanel), to: nil, from: nil)
             }
-            SidebarRow(title: "Settings", symbol: "gearshape", badge: nil, selected: false) {
+            SidebarRow(compact: compact, title: "Settings", symbol: "gearshape", badge: nil, selected: false) {
                 care.store.openSettings?()
             }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
-        .frame(width: 208)
+        .frame(width: compact ? 76 : 208)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(opaque ? Theme.sidebar : Color.clear)
         .overlay(alignment: .trailing) {
@@ -246,10 +288,18 @@ private struct Sidebar: View {
 
     /// The first nine modules open with ⌘1 to ⌘9, as tabs do.
     private func row(_ m: Care.Module, key: KeyEquivalent? = nil) -> some View {
-        SidebarRow(title: m.rawValue, symbol: m.sidebarSymbol, accent: m.look.tint[0], badge: badge(m), selected: care.module == m) {
+        SidebarRow(compact: compact, title: m.rawValue, symbol: m.sidebarSymbol, accent: m.look.tint[0], badge: compact ? nil : badge(m), selected: care.module == m) {
             care.module = m
         }
         .keyboardShortcut(key.map { KeyboardShortcut($0) })
+        .overlay(alignment: .topTrailing) {
+            if m == .smartCare && care.scanning {
+                ScanGauge(progress: care.scanProgress)
+                    .frame(width: 17, height: 17)
+                    .offset(x: compact ? 0 : -6, y: compact ? -4 : 9)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     private func badge(_ m: Care.Module) -> String? {
@@ -279,6 +329,7 @@ private struct Sidebar: View {
 }
 
 private struct SidebarRow: View {
+    let compact: Bool
     let title: String
     let symbol: String
     var accent: Color = Theme.accent
@@ -296,8 +347,10 @@ private struct SidebarRow: View {
                                                     startPoint: .top, endPoint: .bottom))
                     .shadow(color: (selected ? accent : .black).opacity(0.28), radius: 3, y: 2)
                     .frame(width: 23)
-                Text(title).lineLimit(1)
-                Spacer(minLength: 0)
+                if !compact {
+                    Text(title).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
             }
             .font(.system(size: 14, weight: .medium))
             .foregroundStyle(.white)

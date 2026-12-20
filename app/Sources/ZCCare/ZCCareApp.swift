@@ -45,6 +45,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // MenuBarExtra is our only SwiftUI scene. The main AppKit window
+        // also needs a regular application in the Dock and app switcher.
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let backgroundLaunch = event?.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil
+            || event?.paramDescriptor(forKeyword: keyAELaunchedAsServiceItem) != nil
+        let directLaunch = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool == true
+            && !backgroundLaunch && event?.eventID != AEEventID(kAEGetURL)
         store.notifier.onOpen = { [weak self] id in self?.openAlert(id) }
         store.openCare = { [weak self] in self?.care.show($0) }
         store.openSettings = { [weak self] in self?.settings.show() }
@@ -62,8 +70,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 showSetup()
             } else if !UserDefaults.standard.bool(forKey: Self.welcomed) {
                 showWelcome()
+            } else if directLaunch {
+                care.bringForward()
             }
         }
+    }
+
+    // Keep monitoring after the last window closes. Quit remains explicit.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if store.needsConfig {
+            if !hasVisibleWindows { showSetup() }
+            return true
+        }
+        care.bringForward()
+        return false
     }
 
     /// Registers ⌃⌥Z; when another app holds it, the owner is told once.
@@ -104,7 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.show()
         case _ where id.hasPrefix("vitals device"):
             store.tab = .mac
-            store.macDetail = nil
+            store.macDetail = .devices
             window.show()
         case "vitals memory", "vitals heat", "vitals battery":
             store.tab = .mac
@@ -186,6 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         store.tab = tab
+        if parts.count == 1 { store.macDetail = nil }
         if parts.count > 1 {
             if tab == .mac {
                 store.macDetail = Store.MacDetail(rawValue: parts[1])
@@ -197,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func showPanel() {
-        window.show()
+        window.showDashboard()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

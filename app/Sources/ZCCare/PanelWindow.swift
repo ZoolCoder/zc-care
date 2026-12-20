@@ -11,6 +11,9 @@ final class PanelWindow: NSObject, NSWindowDelegate {
     private var host: NSHostingController<AnyView>?
     /// Where the panel's top edge stays while its content grows and shrinks.
     private var top: CGFloat = 0
+    private var anchorX: CGFloat = 0
+    private var detailsOnRight = false
+    private var bounds = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
     /// When a click elsewhere last closed the panel: a click on the bar item
     /// closes it that way first, and must not open it again.
     private var closedAt = Date.distantPast
@@ -24,8 +27,16 @@ final class PanelWindow: NSObject, NSWindowDelegate {
         if let panel, panel.isVisible {
             panel.orderOut(nil)
         } else if Date.now.timeIntervalSince(closedAt) > 0.4 {
-            show()
+            showDashboard()
         }
+    }
+
+    func showDashboard() {
+        if store.busy == nil {
+            store.tab = .mac
+            store.macDetail = nil
+        }
+        show()
     }
 
     /// Opens the panel, or keeps it open: a notification or the hotkey.
@@ -34,12 +45,18 @@ final class PanelWindow: NSObject, NSWindowDelegate {
         self.panel = panel
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
-        guard let frame = screen?.frame else { return }
-        let size = host?.sizeThatFits(in: frame.size) ?? NSSize(width: 428, height: 560)
-        // Under the bar: SketchyBar is 36 points high, 2 down from the top.
-        let x = min(max(mouse.x - size.width / 2, frame.minX + 8), frame.maxX - size.width - 8)
-        top = frame.maxY - 46
-        panel.setFrame(NSRect(x: x, y: top - size.height, width: size.width, height: size.height), display: true)
+        guard let screen else { return }
+        let frame = screen.frame
+        // Expand toward the side with room, keeping the dashboard under the pointer.
+        let right = mouse.x < screen.visibleFrame.midX
+        if bounds != screen.visibleFrame || right != detailsOnRight {
+            bounds = screen.visibleFrame
+            detailsOnRight = right
+            host?.rootView = root
+        }
+        anchorX = mouse.x - PanelView.width / 2
+        top = min(frame.maxY - 46, bounds.maxY - 6)
+        resize(content.size)
         panel.makeKeyAndOrderFront(nil)
         store.refreshIfStale()
     }
@@ -54,22 +71,40 @@ final class PanelWindow: NSObject, NSWindowDelegate {
         panel.hasShadow = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.delegate = self
+        panel.goBack = { [weak store] in
+            guard let store else { return false }
+            if store.macDetail != nil { store.macDetail = nil; return true }
+            if store.tab != .mac { store.tab = .mac; return true }
+            return false
+        }
         // The panel draws its own background: no blur behind it to keep live.
-        let root = PanelView(store: store)
-            .environment(\.panelHost, .window)
-            .clipShape(RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.white.opacity(0.12)))
-        // The window follows the view's size as tabs and sections change.
-        let host = NSHostingController(rootView: AnyView(root))
-        host.sizingOptions = [.preferredContentSize]
+        let host = NSHostingController(rootView: root)
+        host.sizingOptions = []
         panel.contentViewController = host
         self.host = host
+        observeSize()
         return panel
     }
 
-    func windowDidResize(_ notification: Notification) {
-        guard let panel, panel.frame.maxY != top else { return }
-        panel.setFrameOrigin(NSPoint(x: panel.frame.minX, y: top - panel.frame.height))
+    private var content: PanelView { PanelView(store: store, screenSize: bounds.size, detailsOnRight: detailsOnRight) }
+    private var root: AnyView { AnyView(content.environment(\.panelHost, .window)) }
+
+    /// An NSPanel can keep its old frame when its hosting view shrinks.
+    /// Resize between SwiftUI layout passes and keep the dashboard anchored.
+    private func observeSize() {
+        withObservationTracking { _ = content.size } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.panel?.isVisible == true { self.resize(self.content.size) }
+                self.observeSize()
+            }
+        }
+    }
+
+    private func resize(_ size: CGSize) {
+        let origin = detailsOnRight ? anchorX : anchorX + PanelView.width - size.width
+        let x = min(max(origin, bounds.minX + 8), bounds.maxX - size.width - 8)
+        panel?.setFrame(NSRect(x: x, y: top - size.height, width: size.width, height: size.height), display: true)
     }
 
     /// The Mac tab samples only while someone can see it.
@@ -117,8 +152,9 @@ final class PanelWindow: NSObject, NSWindowDelegate {
 private final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 
-    /// Escape closes the panel.
+    /// Escape goes back one level before dismissing the dashboard.
+    var goBack: (() -> Bool)?
     override func cancelOperation(_ sender: Any?) {
-        orderOut(nil)
+        if goBack?() != true { orderOut(nil) }
     }
 }

@@ -22,7 +22,7 @@ struct MyActivity: View {
                     }
                     .frame(height: 260)
                     HStack(alignment: .top, spacing: 14) {
-                        Recent(store: care.store, log: log)
+                        Recent(care: care, log: log)
                         Recommendations(care: care)
                     }
                     .frame(minHeight: 280)
@@ -213,7 +213,8 @@ private struct Recommendations: View {
 }
 
 private struct Recent: View {
-    let store: Store
+    let care: Care
+    private var store: Store { care.store }
     let log: ActivityLog
 
     var body: some View {
@@ -226,19 +227,29 @@ private struct Recent: View {
             ForEach(Array(log.entries.suffix(8).reversed().enumerated()), id: \.offset) { offset, e in
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(e.title).font(.callout).lineLimit(1)
-                        Text((e.kind.rawValue == e.title ? "" : e.kind.rawValue + " · ")
-                             + e.date.formatted(.relative(presentation: .named))
-                             + (e.putBack != nil ? " · put back" : ""))
+                        let lensReturn = e.putBack != nil && e.title.hasPrefix("Space Lens ·")
+                        Text(lensReturn ? "Restored from Trash" : e.title)
+                            .font(.callout).lineLimit(1).truncationMode(.middle)
+                        Text((lensReturn ? "Space Lens · " : e.kind.rawValue == e.title ? "" : e.kind.rawValue + " · ")
+                             + (e.putBack ?? e.date).formatted(.relative(presentation: .named))
+                             + (lensReturn ? "" : e.putBack != nil ? " · put back" : store.finderReturns.contains(e.date) ? " · In Finder" : ""))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     if e.bytes > 0 { Text(Store.bytes(e.bytes)).font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
-                    if Store.mayPutBack(e, fullDisk: fullDisk) {
+                    if let parent = care.lens.location(of: e) {
+                        Button("View in Space Lens") {
+                            care.lens.diskDetails = false
+                            if parent != care.lens.history.current { _ = care.lens.revisit(parent) }
+                            care.open(.spaceLens)
+                        }
+                        .controlSize(.small)
+                        .disabled(care.scanningSpace || care.lens.moving || care.lens.reviewing)
+                    } else if Store.mayPutBack(e, fullDisk: fullDisk) {
                         Button("Put Back") { store.putBack(e) }
                             .controlSize(.small)
                             .disabled(store.busy != nil)
-                            .help("Move it out of the Trash to where it was")
+                            .help(fullDisk ? "Restore to the original location" : "Select in Finder to put back")
                     }
                 }
             }

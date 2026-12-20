@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds ZC Care and wraps it in an ad-hoc signed .app: a menu bar app, with no
-# Dock icon. Usage: package.sh OUT.app; VERSION sets the bundle version,
+# Builds ZC Care as a Dock app with a menu bar extra.
+# Usage: package.sh OUT.app; VERSION sets the bundle version,
 # UNIVERSAL=1 builds for both Apple silicon and Intel, as the release does,
 # SIGN_IDENTITY signs with a certificate instead, and CLI is the zc-care
 # binary the app carries, which the cask puts on PATH.
@@ -61,7 +61,6 @@ cat >"$out/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key><string>${version}</string>
     <key>CFBundleVersion</key><string>${build}</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
-    <key>LSUIElement</key><true/>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

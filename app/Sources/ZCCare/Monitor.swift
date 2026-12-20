@@ -35,7 +35,7 @@ final class Monitor {
     var volumes: [Volume] = []
     /// Volumes being ejected, by path.
     var ejecting: Set<String> = []
-    var speed: SpeedTest?
+    private(set) var speed: SpeedTest?
     /// The primary service's addresses, router and DNS, for the Network
     /// detail.
     var connection: Connection?
@@ -46,10 +46,39 @@ final class Monitor {
     /// False until the panel's first read, when no connection still means
     /// unknown rather than offline.
     var connectionRead = false
-    var testingSpeed = false
+    private var speedTask: Task<Void, Never>?
+    private(set) var speedMeasuredAt: Date?
+    private(set) var speedIssue: String?
+    var testingSpeed: Bool { speedTask != nil }
+
+    /// Keep the test alive while the user inspects another card. Cancelling
+    /// propagates to ProcessRunner, which stops the networkQuality process.
+    func startSpeedTest() {
+        guard !testingSpeed else { return }
+        speedIssue = nil
+        speedTask = Task {
+            defer { speedTask = nil }
+            let result = await SpeedTest.measure(using: ProcessRunner(timeout: 120))
+            guard !Task.isCancelled else { return }
+            guard let result else {
+                speedIssue = "Test failed. Check your connection and try again."
+                return
+            }
+            speed = result
+            speedMeasuredAt = .now
+        }
+    }
+
+    func cancelSpeedTest() {
+        speedTask?.cancel()
+    }
+
     /// What each Free Up folder takes, once scanned.
     var junk: [String: Int64] = [:]
+    // Reuse the scan's measurements for review. File names stay in memory.
+    var junkEntries: [String: [JunkEntry]] = [:]
     var scanning = false
+    private(set) var lastMeasuredCache: String?
 
     enum Order { case memory, cpu }
 
@@ -242,15 +271,21 @@ final class Monitor {
     /// caches run to gigabytes in many small files.
     func scan() async {
         guard !scanning else { return }
+        lastMeasuredCache = nil
         scanning = true
         defer { scanning = false }
         let open = runningApps()
         var spots: [(Junk, Set<String>)] = []
         for spot in Junk.spots(home: NSHomeDirectory()) { spots.append((spot, await keep(spot, open: open))) }
         await forEachConcurrently(spots, limit: Walks.width) { spot, keep in
-            await Walks.run { (spot.id, spot.size(keeping: keep)) }
-        } each: { id, size in
+            await Walks.run {
+                let entries = spot.contents(keeping: keep).filter { $0.size > 0 }
+                return (spot.id, spot.title, entries, entries.reduce(Int64(0)) { $0 + $1.size })
+            }
+        } each: { id, title, entries, size in
+            junkEntries[id] = entries
             junk[id] = size
+            lastMeasuredCache = title
         }
     }
 
@@ -380,12 +415,16 @@ extension Store {
     /// entry stays, marked, and stops counting toward space freed. Found by
     /// value: the log can move under a row while an alert is up.
     func putBack(_ entry: ActivityEntry) {
-        guard busy == nil, activity.entries.contains(entry) else { return }
+        guard busy == nil, activity.entries.contains(entry), entry.putBack == nil,
+              let items = entry.trashed, !items.isEmpty else { return }
         // Without Full Disk Access the Trash cannot be looked into, so ask first.
         guard Access.fullDisk else {
-            switch Alerts.trashClosed(entry.title) {
+            switch Alerts.trashClosed(items) {
             case .finder:
-                NSWorkspace.shared.activateFileViewerSelecting((entry.trashed ?? []).map { URL(fileURLWithPath: $0.inTrash) })
+                guard activity.entries.contains(entry) else { return }
+                NSWorkspace.shared.activateFileViewerSelecting(items.map { URL(fileURLWithPath: $0.inTrash) })
+                finderReturns.insert(entry.date)
+                watchFinderReturns()
             case .grant: Access.openFullDiskSettings()
             case nil: break
             }
@@ -396,16 +435,56 @@ extension Store {
             return
         }
         // What stays in the Trash keeps its Put Back for another try.
-        var stuck: [String] = []
-        if let index = activity.entries.firstIndex(of: entry) {
-            stuck = activity.entries[index].putBackFromTrash()
+        var updated = entry
+        let stuck = updated.putBackFromTrash()
+        let remaining = Set(updated.putBack == nil ? updated.trashed ?? [] : [])
+        let returned = items.filter { !remaining.contains($0) }
+        finishReturn(entry, updated, returned, failed: stuck)
+    }
+
+    /// Watch only the receipts opened in Finder. Check again on activation
+    /// if the user left Finder open past the short observation window.
+    func watchFinderReturns() {
+        guard !finderReturns.isEmpty, finderCheck == nil else { return }
+        finderCheck = Task { [weak self] in
+            defer { self?.finderCheck = nil }
+            for _ in 0..<120 {
+                guard let self, !finderReturns.isEmpty else { return }
+                let pending = activity.entries.filter { finderReturns.contains($0.date) && $0.putBack == nil && $0.trashed != nil }
+                finderReturns.formIntersection(pending.map(\.date))
+                for entry in pending {
+                    let (updated, returned) = await Walks.run {
+                        var updated = entry
+                        let returned = updated.reconcileFinderReturn()
+                        return (updated, returned)
+                    }
+                    guard !returned.isEmpty, activity.entries.contains(entry) else { continue }
+                    finishReturn(entry, updated, returned, failed: [])
+                    for item in returned where item.matchesOriginal { Trashed.untag(item.original) }
+                }
+                guard !finderReturns.isEmpty else { return }
+                try? await Task.sleep(for: .seconds(1))
+            }
         }
-        try? activity.save(to: Self.activityFile)
+    }
+
+    private func finishReturn(_ entry: ActivityEntry, _ updated: ActivityEntry, _ restored: [Trashed], failed: [String]) {
+        guard let index = activity.entries.firstIndex(of: entry) else { return }
+        if !failed.isEmpty {
+            message = Message(text: "Could not put back \(failed.joined(separator: ", ")).", failed: true)
+        }
+        guard !restored.isEmpty else { return }
+        activity.entries[index] = updated
+        if updated.putBack != nil { finderReturns.remove(entry.date) }
+        if failed.isEmpty {
+            let count = Self.counted(restored.count, "item")
+            let location = restored.count == 1 ? "its original location" : "their original locations"
+            message = Message(text: "Restored \(count) to \(location).", failed: false)
+        }
+        do { try activity.save(to: Self.activityFile) }
+        catch { message = Message(text: "Items restored, but My Activity could not be saved. \(error.localizedDescription)", failed: true) }
         monitor.readDisk()
-        putBackDone?(entry.kind)
-        message = stuck.isEmpty
-            ? Message(text: "\(entry.title) is back where it was.", failed: false)
-            : Message(text: "Could not put back \(stuck.joined(separator: ", ")).", failed: true)
+        putBackDone?(entry.kind, restored)
     }
 
     /// Whether an entry offers Put Back. Without Full Disk Access the Trash
@@ -444,6 +523,7 @@ extension Store {
         // list now keeps.
         let cleared = await Task.detached { spot.clear(keeping: keep, only: only, permanently: permanently) }.value
         // Entries left out of the pick stay, and were not measured again.
+        monitor.junkEntries[spot.id] = nil
         monitor.junk[spot.id] = only == nil ? cleared.left : max((monitor.junk[spot.id] ?? 0) - cleared.freed, 0)
         monitor.readDisk()
         record(.junk, spot.title, freed: cleared.freed, trashed: cleared.removal.trashed)
@@ -457,44 +537,64 @@ extension Store {
         Junk.spots(home: NSHomeDirectory()).filter { !$0.optional && (monitor.junk[$0.id] ?? 0) > 0 }
     }
 
-    /// Clears every Free Up folder after one question, for Smart Care.
-    func cleanAll() async -> Bool {
+    /// The confirmation and cleaner receive the same reviewed folders.
+    func cleanSelected(_ amounts: [String: Int64], entries: [String: [JunkEntry]],
+                       progress: @MainActor (CleanupRun.Event) -> Void) async -> Bool {
         guard !monitor.scanning else { busyScanning(); return false }
-        let spots = spotsToCleanAll
-        let total = spots.reduce(Int64(0)) { $0 + (monitor.junk[$1.id] ?? 0) }
-        let list = spots.map { "\($0.title): \(Self.bytes(monitor.junk[$0.id] ?? 0))" }.joined(separator: "\n")
+        let spots = spotsToCleanAll.filter { amounts[$0.id] != nil }
+        guard spots.count == amounts.count, spots.allSatisfy({ monitor.junk[$0.id] == amounts[$0.id] }) else { return false }
+        let permanent = deletesPermanently
+        func amount(_ spot: Junk) -> Int64 {
+            entries[spot.id]?.reduce(0) { $0 + $1.size } ?? amounts[spot.id] ?? 0
+        }
+        let total = spots.reduce(Int64(0)) { $0 + amount($1) }
+        let list = spots.map { spot in
+            let scope = entries[spot.id].map { " (\(Self.counted($0.count, "item")))" } ?? ""
+            let name = entries[spot.id].flatMap { $0.count == 1 ? $0.first?.name : nil }
+            return "\(spot.title)\(scope) · \(Self.bytes(amount(spot)))" + (name.map { "\n" + $0 } ?? "")
+        }.joined(separator: "\n")
         guard busy == nil, !spots.isEmpty,
-              Alerts.confirm("Clean up \(Self.bytes(total))?", list + "\n\n" + (deletesPermanently
-                                 ? "This permanently deletes it; nothing goes to the Trash."
-                                 : "This moves it to the Trash; My Activity can put it back until the Trash is emptied.")
-                                 + " All of it comes back on its own when needed.",
-                             button: "Clean Up"), busy == nil else { return false }
+              Alerts.confirm("Clean up \(Self.bytes(total)) of system junk?", list + "\n\n" + (permanent
+                                 ? "These files will be deleted permanently."
+                                 : "You can restore files from My Activity until the Trash is emptied."),
+                             button: permanent ? "Delete Permanently" : "Move to Trash"),
+              busy == nil, !monitor.scanning, permanent == deletesPermanently,
+              spots.allSatisfy({ monitor.junk[$0.id] == amounts[$0.id] }) else { return false }
         busy = "Cleaning up"
         defer { busy = nil }
-        let (log, trashed) = await clean(spots, title: "System Junk")
+        let (log, trashed) = await clean(spots, title: "System Junk", entries: entries, progress: progress)
         monitor.readDisk()
+        message = nil
         record(.junk, "System Junk", freed: log.freed, trashed: trashed)
-        message = Message(text: "Freed \(Self.bytes(log.freed))" + (log.allDone ? "." : "; \(Self.counted(log.failed.count, "item")) stayed."),
-                          failed: !log.allDone)
         return log.allDone
     }
 
     /// Clears the folders one after another and logs each: a line for what
     /// a folder freed, and one per entry that stayed, with why.
-    func clean(_ spots: [Junk], title: String) async -> (log: RunLog, trashed: [Trashed]) {
+    func clean(_ spots: [Junk], title: String, entries: [String: [JunkEntry]] = [:],
+               progress: @MainActor (CleanupRun.Event) -> Void = { _ in }) async -> (log: RunLog, trashed: [Trashed]) {
         let open = monitor.runningApps()
         var log = RunLog(title: title, permanent: deletesPermanently)
         var trashed: [Trashed] = []
         let permanently = deletesPermanently
+        progress(.started("Checking open apps"))
         let commands = await Monitor.commands()
         for spot in spots {
+            let name = entries[spot.id].flatMap { $0.count == 1 ? $0.first?.name : nil } ?? spot.title
+            progress(.started(name))
             if let user = Self.user(of: spot, commands: commands) {
+                progress(.completed(.init(name: name, bytes: 0, count: 0, failures: 1)))
                 log.add(RunLog.Line(name: spot.title, detail: spot.path, size: 0, failure: "\(user) is using it"))
                 continue
             }
             let keep = await monitor.keep(spot, open: open)
-            let cleared = await Task.detached { spot.clear(keeping: keep, permanently: permanently) }.value
-            monitor.junk[spot.id] = cleared.left
+            let only = entries[spot.id].map { Set($0.map(\.name)) }
+            let cleared = await Task.detached { spot.clear(keeping: keep, only: only, permanently: permanently) }.value
+            monitor.junkEntries[spot.id] = nil
+            monitor.junk[spot.id] = only == nil ? cleared.left : max((monitor.junk[spot.id] ?? 0) - cleared.freed, 0)
+            let missed = max((only?.count ?? 0) - cleared.removedCount, cleared.removal.stayed)
+            progress(.completed(.init(name: name, bytes: permanently ? cleared.freed : cleared.removedBytes,
+                                      count: cleared.removedCount, failures: missed)))
             trashed += cleared.removal.trashed
             log.add(RunLog.Line(name: spot.title, detail: spot.path, size: cleared.freed))
             for failure in cleared.removal.failures {
@@ -553,20 +653,12 @@ extension Store {
             ?? Message(text: "The Trash is empty.", failed: false)
     }
 
-    func testSpeed() async {
-        guard !monitor.testingSpeed else { return }
-        monitor.testingSpeed = true
-        defer { monitor.testingSpeed = false }
-        let r = try? await ProcessRunner(timeout: 120).run("/usr/bin/networkQuality", ["-c"], env: [:])
-        guard let r, let result = SpeedTest.parse(r.stdout) else {
-            message = Message(text: "Speed test failed. \(r?.stderr ?? "")", failed: true)
+    func quit(_ app: NSRunningApplication) {
+        guard busy == nil, Alerts.confirmQuit(app), !app.isTerminated else { return }
+        guard app.terminate() else {
+            message = Message(text: "Couldn’t quit \(app.localizedName ?? "the app").", failed: true)
             return
         }
-        monitor.speed = result
-    }
-
-    func quit(_ app: NSRunningApplication) {
-        app.terminate()
         Task {
             try? await Task.sleep(for: .seconds(1))
             await monitor.readTop()

@@ -7,6 +7,16 @@ public struct AIJunk: Sendable, Equatable, Identifiable {
     public var kind: String
     public var paths: [URL]
     public var size: Int64
+    public var sizes: [URL: Int64] = [:]
+
+    /// Path identity matters when a tool has equally named caches in two locations.
+    public func restricted(to selected: Set<URL>) -> AIJunk? {
+        var item = self
+        item.paths = paths.filter { selected.contains($0) && sizes[$0] != nil }
+        item.sizes = sizes.filter { selected.contains($0.key) }
+        item.size = item.paths.reduce(0) { $0 + (sizes[$1] ?? 0) }
+        return item.paths.isEmpty ? nil : item
+    }
 
     public var id: String { tool + " " + kind }
 }
@@ -34,12 +44,20 @@ public enum AIClutter {
     /// use, such as the Chrome profile Chrome DevTools MCP runs from.
     public static func find(home: String, claudeTemp: String, now: Date = .now,
                             open: Set<String> = [], commands: [String] = []) -> [AIJunk] {
-        merged(spots(home: home, claudeTemp: claudeTemp, now: now).compactMap { spot -> AIJunk? in
+        merged(findSpots(home: home, claudeTemp: claudeTemp, now: now, open: open, commands: commands))
+    }
+
+    /// Keep each location separate until Smart Care removes locations
+    /// already accounted for by the system cache and log categories.
+    public static func findSpots(home: String, claudeTemp: String, now: Date = .now,
+                                 open: Set<String> = [], commands: [String] = []) -> [AIJunk] {
+        spots(home: home, claudeTemp: claudeTemp, now: now).compactMap { spot -> AIJunk? in
             guard spot.kind != "Caches" || !open.contains(spot.tool) else { return nil }
             let paths = items(spot).filter { !used($0, by: commands) }
-            let size = paths.reduce(0) { $0 + DiskUsage.allocated($1) }
-            return size > 0 ? AIJunk(tool: spot.tool, kind: spot.kind, paths: paths, size: size) : nil
-        })
+            let sizes = Dictionary(uniqueKeysWithValues: paths.map { ($0, DiskUsage.allocated($0)) })
+            let size = sizes.values.reduce(0, +)
+            return size > 0 ? AIJunk(tool: spot.tool, kind: spot.kind, paths: paths, size: size, sizes: sizes) : nil
+        }
     }
 
     static func spots(home: String, claudeTemp: String, now: Date) -> [Spot] {
@@ -123,10 +141,14 @@ public enum AIClutter {
     }
 
     /// One entry per tool and kind: Claude's caches sit in several folders.
-    static func merged(_ junk: [AIJunk]) -> [AIJunk] {
+    public static func merged(_ junk: [AIJunk], excluding folders: [String] = []) -> [AIJunk] {
         var out: [AIJunk] = []
         for j in junk {
+            if !folders.isEmpty && j.paths.contains(where: { path in
+                folders.contains { path.path == $0 || path.path.hasPrefix($0 + "/") }
+            }) { continue }
             if let i = out.firstIndex(where: { $0.id == j.id }) {
+                out[i].sizes.merge(j.sizes) { _, new in new }
                 out[i].paths += j.paths
                 out[i].size += j.size
             } else {

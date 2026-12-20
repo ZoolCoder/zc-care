@@ -6,42 +6,98 @@ import ZCCareCore
 struct PanelView: View {
     @Bindable var store: Store
 
+    static let width: CGFloat = 430
+    static let gap: CGFloat = 8
+    static let height: CGFloat = 650
+    var screenSize = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1024, height: 768)
+    var detailsOnRight = false
+
+    private var detail: Store.MacDetail? {
+        store.tab == .mac && store.setupProblem == nil ? store.macDetail : nil
+    }
+
+    private var wide: Bool { screenSize.width >= 2 * Self.width + Self.gap + 16 }
+    var size: CGSize {
+        CGSize(width: wide && detail != nil ? 2 * Self.width + Self.gap : Self.width,
+               height: min(Self.height, screenSize.height - 54))
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Header(store: store)
+        HStack(spacing: Self.gap) {
+            if wide, !detailsOnRight, let detail { inspector(detail) }
+            dashboard
+                .frame(width: Self.width)
+                .background(MenuBackdrop())
+                .clipShape(RoundedRectangle(cornerRadius: 15))
+                .allowsHitTesting(wide || detail == nil)
+                .accessibilityHidden(!wide && detail != nil)
+                .overlay {
+                    if !wide, let detail { inspector(detail) }
+                }
+            if wide, detailsOnRight, let detail { inspector(detail) }
+        }
+        .frame(width: size.width, height: size.height)
+        .environment(\.colorScheme, .dark)
+        .tint(Theme.accent)
+        .buttonStyle(PillButtonStyle())
+        .onAppear { store.refreshIfStale() }
+        // Not .task: closing the panel would cancel a check that takes up to 40 s.
+        .onAppear { Task { await store.system.refreshIfStale() } }
+    }
+
+    private func inspector(_ detail: Store.MacDetail) -> some View {
+        MonitorDetails(store: store, detail: detail)
+            .frame(width: Self.width)
+            .background(MenuBackdrop())
+            .clipShape(RoundedRectangle(cornerRadius: 15))
+    }
+
+    private var dashboard: some View {
+        VStack(spacing: 0) {
+            if store.tab != .mac || store.setupProblem != nil {
+                Header(store: store).padding(14)
+            }
             if let problem = store.setupProblem {
-                SetupCard(problem: problem, setup: store.needsConfig ? store.openSetup : nil, choose: store.chooseConfig)
-            } else if let snapshot = store.snapshot {
-                Tabs(store: store, snapshot: snapshot)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    SetupCard(problem: problem, setup: store.needsConfig ? store.openSetup : nil, choose: store.chooseConfig)
+                        .padding(.horizontal, 14)
+                }
+            } else if store.tab == .mac {
+                // Live readings do not depend on the slower CLI health check.
+                ScrollView {
+                    MacTab(store: store)
+                        .padding(.horizontal, 10).padding(.bottom, 10)
+                    if let snapshot = store.snapshot {
+                        ForEach(snapshot.errors, id: \.self) { Text($0).font(.caption).foregroundStyle(Theme.bad) }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            } else if let snapshot = store.snapshot {
+                Tabs(store: store, snapshot: snapshot).padding(.horizontal, 14).padding(.bottom, 10)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
                         ForEach(snapshot.errors, id: \.self) { Text($0).font(.caption).foregroundStyle(Theme.bad) }
                         switch store.tab {
-                        case .mac: MacTab(store: store, snapshot: snapshot)
+                        case .mac: EmptyView()
                         case .overview: OverviewTab(store: store, snapshot: snapshot)
                         case .updates: UpdatesTab(store: store, system: store.system, items: snapshot.outdated, unknown: snapshot.updatesUnknown)
                         case .health: HealthTab(store: store)
                         case .services: ServicesTab(store: store, services: snapshot.services, unknown: snapshot.servicesUnknown)
                         }
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .id(store.tab)
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(height: store.message != nil || store.busy != nil ? 383 : 437)
             } else {
-                ProgressView("Reading this Mac…").frame(maxWidth: .infinity, minHeight: 200)
+                ProgressView("Reading this Mac…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            StatusLine(store: store)
-            Rectangle().fill(Theme.rim).frame(height: 1).padding(.horizontal, -14)
-            Footer(store: store)
+            if store.message != nil || store.busy != nil { StatusLine(store: store).padding(10) }
+            Rectangle().fill(.white.opacity(0.1)).frame(height: 1)
+            Footer(store: store).padding(.horizontal, 14).frame(height: 49)
         }
-        .padding(14)
-        .frame(width: 430)
-        .themed()
-        .onAppear { store.refreshIfStale() }
-        // Not .task: closing the panel would cancel a check that takes up to 40 s.
-        .onAppear { Task { await store.system.refreshIfStale() } }
     }
 }
 
@@ -64,20 +120,9 @@ private struct Header: View {
         HStack(spacing: 11) {
             GlassIcon(artwork, size: 43)
             VStack(alignment: .leading, spacing: 2) {
-                if store.tab == .mac, store.snapshot != nil, store.setupProblem == nil {
-                    let vitals = store.monitor.vitals
-                    let grade = vitals.grade(insecure: store.insecure)
-                    HStack(spacing: 7) {
-                        Text("Mac Health")
-                        Text(vitals.memory == nil ? "…" : grade.rawValue)
-                            .foregroundStyle(vitals.memory == nil ? Color.secondary : grade.color)
-                    }
-                    Text(store.monitor.model).font(.callout).foregroundStyle(.white.opacity(0.76))
-                } else {
-                    Text(store.setupProblem != nil || store.snapshot == nil ? "ZC Care" : store.tab.rawValue)
-                    if !store.statusSummary.isEmpty {
-                        Text(store.statusSummary).font(.caption).foregroundStyle(.white.opacity(0.76))
-                    }
+                Text(store.setupProblem != nil || store.snapshot == nil ? "ZC Care" : store.tab.rawValue)
+                if !store.statusSummary.isEmpty {
+                    Text(store.statusSummary).font(.caption).foregroundStyle(.white.opacity(0.76))
                 }
             }
             .font(.system(size: 18, weight: .bold))
@@ -88,7 +133,7 @@ private struct Header: View {
     }
 }
 
-private struct RefreshButton: View {
+struct RefreshButton: View {
     let store: Store
 
     var body: some View {
@@ -419,6 +464,8 @@ private struct JobRow: View {
 
     private var colors: [Color] { job.failed ? Tint.red : job.running ? Tint.blue : Tint.violet }
 
+    var detailsOnRight = false
+
     private var detail: String {
         var parts: [String] = []
         if job.running {
@@ -513,7 +560,7 @@ final class SystemUpdates {
     }
 }
 
-private struct UpdatesTab: View {
+struct UpdatesTab: View {
     let store: Store
     let system: SystemUpdates
     let items: [Item]
@@ -633,6 +680,8 @@ private struct MacUpdateRow: View {
         .help(update.label)
     }
 
+    var detailsOnRight = false
+
     private var detail: String {
         let size = update.sizeKiB.map { ByteCountFormatter.string(fromByteCount: Int64($0) * 1024, countStyle: .file) }
         return [update.version, size].compactMap { $0 }.joined(separator: " · ")
@@ -727,7 +776,7 @@ struct HealthTab: View {
     }
 }
 
-private struct FindingRow: View {
+struct FindingRow: View {
     let store: Store
     let check: Check
 
@@ -884,19 +933,13 @@ private struct Footer: View {
     var body: some View {
         HStack(spacing: 8) {
             pages
-            settings
             Spacer()
             Button("Open ZC Care") { store.openCare?(nil) }
                 .buttonStyle(.plain)
-                .font(.callout.weight(.semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .disabled(store.busy != nil || store.setupProblem != nil)
             Spacer()
-            Button { store.openCare?(.smartCare) } label: {
-                Label("Smart Care", systemImage: "sparkles")
-            }
-            .buttonStyle(AuroraAction(compact: true))
-            .disabled(store.setupProblem != nil)
-            .help("Open Smart Care")
+            settings
         }
     }
 
@@ -906,9 +949,23 @@ private struct Footer: View {
         let waiting = snapshot.map { s in Store.Tab.allCases.contains { $0 != .mac && store.pending($0, snapshot: s) > 0 } } ?? false
         return IconTile {
             Menu {
+                Button("Smart Care", systemImage: "sparkles") { store.openCare?(.smartCare) }
+                Menu("All Features", systemImage: "square.grid.2x2") {
+                    ForEach(Care.Module.modules.dropFirst()) { module in
+                        Button(module.rawValue, systemImage: module.symbol) { store.openCare?(module) }
+                    }
+                    Divider()
+                    ForEach(Care.Module.extras) { module in
+                        Button(module.rawValue, systemImage: module.symbol) { store.openCare?(module) }
+                    }
+                }
+                Divider()
                 ForEach(Store.Tab.allCases, id: \.self) { tab in
                     let n = snapshot.map { store.pending(tab, snapshot: $0) } ?? 0
-                    Button(tab == .mac ? "This Mac" : n > 0 && tab != .mac ? "\(tab.rawValue) (\(n))" : tab.rawValue) { store.tab = tab }
+                    Button(tab == .mac ? "This Mac" : n > 0 && tab != .mac ? "\(tab.rawValue) (\(n))" : tab.rawValue) {
+                        store.macDetail = nil
+                        store.tab = tab
+                    }
                         .disabled(snapshot == nil)
                 }
                 Divider()
@@ -921,7 +978,8 @@ private struct Footer: View {
                 }
                 .disabled(store.busy != nil)
             } label: {
-                Image(systemName: "ellipsis").accessibilityLabel(waiting ? "Pages, something needs doing" : "Pages")
+                BrandMark.image(size: 17)
+                    .accessibilityLabel(waiting ? "Pages, something needs doing" : "Pages")
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -937,6 +995,11 @@ private struct Footer: View {
     private var settings: some View {
         IconTile {
             Menu {
+                if store.tab == .mac && store.snapshot != nil && store.setupProblem == nil {
+                    Button("Refresh", systemImage: "arrow.clockwise") { Task { await store.refresh() } }
+                        .keyboardShortcut("r")
+                        .disabled(store.refreshing)
+                }
                 Button("Settings…", systemImage: "gearshape") { store.openSettings?() }.keyboardShortcut(",")
                 Divider()
                 Button("Quit ZC Care", systemImage: "power") { NSApp.terminate(nil) }.keyboardShortcut("q")

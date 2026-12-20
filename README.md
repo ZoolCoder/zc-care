@@ -109,7 +109,7 @@ It has these modules:
 | My Tools, My Activity | Give every tool in one grid, Mac health, and what ZC Care has freed so far. |
 
 <p>
-  <img src="docs/modules/ROOT/images/care-cleanup.png" alt="ZC Care's Cleanup module: system junk and AI clutter" width="49%">
+  <img src="docs/modules/ROOT/images/care-cleanup.png" alt="Cleanup scan results for four categories" width="49%">
   <img src="docs/modules/ROOT/images/care-tools.png" alt="ZC Care's My Tools grid" width="49%">
 </p>
 

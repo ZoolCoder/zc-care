@@ -110,12 +110,15 @@ struct CareHeader: View {
     var body: some View {
         HStack(spacing: 12) {
             GlassIcon(module.art, size: 50, fallback: module.symbol)
+                .overlay {
+                    if busy { ScanOrbit(tint: module.look.glow).padding(-4) }
+                }
             VStack(alignment: .leading, spacing: 4) {
                 Text(module.rawValue).font(.system(size: 28, weight: .semibold)).tracking(-0.45)
+                    .accessibilityValue(busy ? "In progress" : "")
                 Text(subtitle).font(.system(size: 13)).foregroundStyle(.white.opacity(0.75))
             }
             Spacer()
-            if busy { ProgressView().controlSize(.small) }
             if let search {
                 TextField("Search", text: search)
                     .textFieldStyle(.roundedBorder)

@@ -27,6 +27,10 @@ public struct Removal: Sendable, Equatable {
     /// What went to the Trash and where it landed, for Put Back.
     public var trashed: [Trashed] = []
 
+    /// Already-missing paths are benign, but never contribute to the receipt.
+    public private(set) var missing: Set<String> = []
+    public private(set) var deleted: Set<String> = []
+
     public var stayed: Int { failures.count }
 
     /// Deletes each item for good. One already gone counts as deleted.
@@ -35,7 +39,13 @@ public struct Removal: Sendable, Equatable {
     }
 
     static func delete(_ urls: [URL], home: String) -> Removal {
-        each(urls, home: home) { try FileManager.default.removeItem(at: $0) }
+        var deleted = Set<String>()
+        var result = each(urls, home: home) { url in
+            try FileManager.default.removeItem(at: url)
+            deleted.insert(url.path)
+        }
+        result.deleted = deleted
+        return result
     }
 
     /// Moves each item to the Trash, noting where it went.
@@ -71,7 +81,7 @@ public struct Removal: Sendable, Equatable {
             do {
                 try step(url)
             } catch {
-                if isGone(error) { continue }
+                if isGone(error) { removal.missing.insert(url.path); continue }
                 removal.failures.append(Failure(name: url.lastPathComponent, reason: reason(for: error)))
             }
         }

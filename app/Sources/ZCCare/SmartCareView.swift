@@ -5,17 +5,18 @@ struct SmartCareView: View {
     @Bindable var care: Care
     @State private var showingHealth = false
 
+    private var results: SmartResults { SmartResults(care) }
     private var bytes: Int64 { care.junk + care.aiBeyondJunk }
     private var count: Int { care.smartPackages?.count ?? 0 }
     private var canReview: Bool {
-        !care.smartBusy && care.scannedAt != nil &&
-        ((care.selection.cleanup && bytes > 0) || (care.selection.packages && count > 0))
+        !care.smartBusy && care.scannedAt != nil && (bytes > 0 || count > 0)
     }
     private var checking: Bool { care.scanning || care.scannedAt == nil }
     private var title: String {
         if care.reviewing { return "Reviewing changes" }
         if checking { return care.scannedAt == nil ? "Checking your Mac" : "Refreshing results" }
-        if bytes > 0 || count > 0 { return "Ready for review" }
+        if bytes > 0 || count > 0 || care.clutter > 0 || !care.suggestedMaintenance.isEmpty ||
+            !care.store.findings.isEmpty { return "Ready for review" }
         if problem != nil || care.store.accessLost { return "Some checks are incomplete" }
         return "No cleanup or package updates needed"
     }
@@ -30,14 +31,14 @@ struct SmartCareView: View {
         if checking { return care.scannedAt == nil ? "Checking storage, packages and system health…" : "Showing previous results while checks finish." }
         if care.reviewing { return "Each step asks for your confirmation." }
         let instruction: String
-        if care.selection.cleanup && bytes > 0 {
+        if results.selectedBytes > 0 {
             instruction = care.store.deletesPermanently
                 ? "Cleanup deletes permanently. Nothing changes until you confirm."
                 : "Nothing changes until you confirm. Cleanup moves files to the Trash."
-        } else if care.selection.packages && count > 0 {
+        } else if results.update {
             instruction = "Nothing changes until you confirm."
         } else if bytes > 0 || count > 0 {
-            instruction = "Select an available task to review it."
+            instruction = "Open Review Changes to choose items."
         } else {
             return problem ?? "You can still review the findings above."
         }
@@ -46,28 +47,26 @@ struct SmartCareView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let compact = geometry.size.height < 620
+            let small = geometry.size.height < 650
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    toolbar
-                    Spacer(minLength: compact ? 10 : 20)
-                    Text(title).font(.system(size: 36, weight: .bold)).foregroundStyle(.white)
-                        .lineLimit(2).minimumScaleFactor(0.8)
+                VStack(spacing: 0) {
+                    toolbar.frame(height: 54)
+                    Text(title)
+                        .font(.system(size: 31, weight: .medium))
+                        .tracking(-0.6).lineLimit(1).minimumScaleFactor(0.75)
+                        .frame(height: small ? 52 : 69)
                         .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: compact ? 10 : 18)
-                    actions.frame(height: min(262, max(194, geometry.size.height * 0.35)))
-                    findings.frame(height: min(148, max(116, geometry.size.height * 0.185)))
-                        .padding(.top, 14)
-                    Spacer(minLength: compact ? 10 : 20)
+                    grid
+                        .frame(height: min(560, max(340, geometry.size.height - (small ? 242 : 266))))
                     footer
-                    if !compact { Spacer(minLength: 0) }
                 }
-                .padding(.horizontal, 22)
-                .padding(.vertical, compact ? 10 : 18)
-                .frame(minHeight: geometry.size.height)
+                .frame(maxWidth: 1240)
+                .padding(.horizontal, 26)
+                .frame(maxWidth: .infinity)
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+        .onAppear { if care.maintenance.isEmpty { care.loadMaintenance() } }
         .sheet(isPresented: $showingHealth) {
             VStack(spacing: 16) {
                 HStack {
@@ -85,170 +84,182 @@ struct SmartCareView: View {
     }
 
     private var toolbar: some View {
-        HStack {
-            Button { care.entered.remove(.smartCare) } label: {
-                Label("Smart Care", systemImage: "chevron.left")
-                    .font(.system(size: 17, weight: .semibold))
-            }
-            .buttonStyle(.plain)
-            .disabled(care.smartBusy)
-            .help("Back to Smart Care")
-            .keyboardShortcut("[")
-            Spacer()
-            if care.scanning { ProgressView().controlSize(.small).accessibilityLabel("Scanning") }
-            Button { Task { await care.scan() } } label: {
-                Label("Rescan", systemImage: "arrow.counterclockwise")
+        ZStack {
+            Text("Smart Care").font(.system(size: 15, weight: .semibold))
+            HStack {
+                Button { care.entered.remove(.smartCare) } label: {
+                    Label("Start Over", systemImage: "arrow.uturn.backward.circle")
+                }
+                .help("Return to Smart Care without changing your scan")
+                .keyboardShortcut("[")
+                Spacer()
+                Button { Task { await care.scan() } } label: {
+                    Label("Rescan", systemImage: "arrow.counterclockwise")
+                }
+                .keyboardShortcut("r")
             }
             .buttonStyle(.plain).font(.system(size: 14, weight: .medium))
             .disabled(care.smartBusy)
-            .keyboardShortcut("r")
         }
+        .foregroundStyle(.white.opacity(0.84))
     }
 
-    private var actions: some View {
-        HStack(spacing: 14) {
-            TaskTile(title: "Cleanup", art: .cleanup, tint: Theme.hex(0x00876F),
-                     value: bytes > 0 ? Store.bytes(bytes) : checking ? "Checking…" : "All clear",
-                     caption: bytes > 0 ? "to clean" : "", available: bytes > 0, selected: $care.selection.cleanup)
-            TaskTile(title: "Package updates", art: .apps, tint: Theme.hex(0x114DC5),
-                     value: count > 0 ? count.formatted() : checking ? "Checking…" :
-                        care.smartPackages == nil ? "Not checked" : "Up to date",
-                     caption: count > 0 ? "available" : "", available: count > 0, selected: $care.selection.packages)
+    /// The five cards stay in their scan positions. Only operations included
+    /// in the confirmed plan expose a selection control.
+    private var grid: some View {
+        let data = results
+        let picked = data.selectedBytes
+        let packages = data.update ? data.updateCount : count
+        let due = care.suggestedMaintenance.count
+        let findings = care.store.findings.count
+        return VStack(spacing: 14) {
+            HStack(spacing: 14) {
+                ResultTile(group: .cleanup,
+                           value: bytes > 0 ? Store.bytes(picked > 0 ? picked : bytes) : "All clear",
+                           caption: bytes == 0 ? "No junk found" : picked > 0 ? "selected" : "available",
+                           checked: picked > 0, partial: picked > 0 && picked < bytes,
+                           toggle: bytes > 0 ? { care.selection.toggleCleanup(available: data.available) } : nil,
+                           review: bytes > 0 ? { care.smartSection = data.firstCleanup } : nil)
+                ResultTile(group: .protection,
+                           value: care.store.healthUnknown ? "Not checked" : findings == 0 ? "All clear" : Store.counted(findings, "finding"),
+                           caption: "Health checks", review: { showingHealth = true })
+                ResultTile(group: .performance,
+                           value: due == 0 ? Store.counted(care.startup.count, "startup item") : Store.counted(due, "task"),
+                           caption: due == 0 ? "at login" : "to review", review: { care.smartSection = .performance })
+            }
+            HStack(spacing: 14) {
+                ResultTile(group: .applications,
+                           value: count > 0 ? Store.counted(packages, "package update") : care.smartPackages == nil ? "Not checked" : "Up to date",
+                           caption: count == 0 ? "Packages" : data.update ? "selected" : "available",
+                           checked: data.update, partial: data.update && data.updateCount < count,
+                           toggle: count > 0 ? { care.selection.togglePackages(available: data.packages) } : nil,
+                           review: count > 0 ? { care.smartSection = .packages } : nil)
+                ResultTile(group: .clutter,
+                           value: care.clutter > 0 ? Store.bytes(care.clutter) : care.spotlightOff ? "Partial scan" : "All clear",
+                           caption: care.spotlightOff ? "Limited by Spotlight" : "Files and downloads",
+                           review: { care.smartSection = .clutter })
+            }
         }
         .disabled(care.smartBusy || checking)
     }
 
-    private var findings: some View {
-        HStack(spacing: 14) {
-            FindingTile(title: "Health", art: .protection,
-                        value: care.scannedAt == nil ? "Checking…" : care.store.healthUnknown ? "Not checked" : Store.counted(care.store.findings.count, "finding")) {
-                showingHealth = true
-            }
-            FindingTile(title: "Performance", art: .performance,
-                        value: care.scannedAt == nil ? "Checking…" : Store.counted(care.startup.count, "startup item")) {
-                care.open(.performance)
-            }
-            FindingTile(title: "My Clutter", art: .clutter,
-                        value: care.scannedAt == nil ? "Checking…" : care.spotlightOff && care.clutter == 0 ? "Not checked" :
-                            care.clutter == 0 ? "All clear" : Store.bytes(care.clutter)) {
-                care.open(.clutter)
-            }
-        }
-        .disabled(care.scannedAt == nil || care.reviewing)
-    }
-
     private var footer: some View {
-        VStack(spacing: 10) {
-            Button("Review Changes") { Task { await care.run() } }
-                .buttonStyle(AuroraAction())
-                .disabled(!canReview)
-            Text(note).font(.system(size: 13)).foregroundStyle(.white.opacity(0.83))
-                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        let plan = care.selectedStages
+        let choices = care.selection
+        let data = results
+        let amounts = [data.selectedBytes > 0 ? Store.bytes(data.selectedBytes) : nil,
+                       data.update ? Store.counted(data.updateCount, "update") : nil].compactMap { $0 }
+        return VStack(spacing: 6) {
+            HStack(spacing: 22) {
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(amounts.isEmpty ? (bytes > 0 || count > 0 ? "Nothing selected" : "No pending changes") : amounts.joined(separator: "  ·  "))
+                        .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                    Text(amounts.isEmpty ? (bytes > 0 || count > 0 ? "Choose items to run" : "Review individual cards") : "Selected for this run")
+                        .font(.callout).foregroundStyle(.white.opacity(0.74))
+                }
+                .lineLimit(1).minimumScaleFactor(0.72)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                Button("Run…") { Task { await care.run(expected: plan, choices: choices) } }
+                    .buttonStyle(ScanButtonStyle(tint: Theme.hex(0xD517D9), diameter: 76))
+                    .disabled(!canReview || plan.isEmpty)
+                    .help("Confirm each selected step before it runs")
+                Button("Review Changes") { care.smartSection = data.firstSelected }
+                    .disabled(!canReview)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !plan.isEmpty || problem != nil || checking || care.reviewing {
+                Text(note).font(.system(size: 13)).foregroundStyle(.white.opacity(0.84))
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }
             if care.store.setupProblem != nil {
                 Button("Open Settings…") { care.store.openSettings?() }.buttonStyle(.zcLink)
             } else if !checking && (care.store.message != nil || (bytes == 0 && count == 0)) {
                 Button("View My Activity") { care.open(.activity) }.buttonStyle(.zcLink)
             }
         }
-        .frame(maxWidth: .infinity)
+        .padding(.top, 18).padding(.bottom, 10)
     }
 }
 
-private struct TaskTile: View {
-    let title: String
-    let art: Artwork
-    let tint: Color
+private struct ResultTile: View {
+    let group: SmartScanProgress.Group
     let value: String
     let caption: String
-    let available: Bool
-    @Binding var selected: Bool
-    private var checked: Bool { available && selected }
-
-    var body: some View {
-        Button { selected.toggle() } label: {
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    GlassSurface(tint: tint, selected: checked)
-                    RadialGradient(colors: [tint.opacity(checked ? 0.68 : 0.15), .clear],
-                                   center: UnitPoint(x: 0.85, y: 0.54),
-                                   startRadius: 0, endRadius: g.size.width * 0.6)
-                    GlassIcon(art, size: min(g.size.height * 1.07, g.size.width * 0.64))
-                        .opacity(checked ? 1 : 0.53)
-                        .shadow(color: tint.opacity(0.65), radius: 18, y: 6)
-                        .position(x: g.size.width * 0.87, y: g.size.height * 0.5)
-                    VStack(alignment: .leading, spacing: 5) {
-                        if available {
-                            Image(systemName: checked ? "checkmark" : "square")
-                                .font(.system(size: 15, weight: .bold))
-                                .frame(width: 26, height: 26)
-                                .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.36)))
-                        }
-                        Spacer().frame(maxHeight: 20)
-                        Text(title).font(.system(size: 19, weight: .semibold)).foregroundStyle(.white.opacity(0.88))
-                        Spacer()
-                        Text(value).font(.system(size: available ? 46 : 27, weight: .bold)).monospacedDigit()
-                        if !caption.isEmpty { Text(caption).font(.system(size: 19)).foregroundStyle(.white.opacity(0.86)) }
-                    }
-                    .lineLimit(1).minimumScaleFactor(0.63)
-                    .frame(width: g.size.width * 0.52, alignment: .leading)
-                    .padding(20)
-                }
-                .frame(width: g.size.width, height: g.size.height)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 20))
-        }
-        .buttonStyle(TileButtonStyle())
-        .disabled(!available)
-        .accessibilityLabel("\(title), \(value) \(caption)")
-        .accessibilityValue(available ? checked ? "Selected" : "Not selected" : "Unavailable")
-        .accessibilityAddTraits(checked ? .isSelected : [])
-    }
-}
-
-private struct FindingTile: View {
-    let title: String
-    let art: Artwork
-    let value: String
-    let open: () -> Void
-
-    var body: some View {
-        Button(action: open) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 2) {
-                    Text(title).font(.system(size: 16, weight: .medium)).foregroundStyle(.white.opacity(0.86))
-                    Spacer(minLength: 0)
-                    GlassIcon(art, size: 64)
-                }
-                Spacer(minLength: 0)
-                HStack(spacing: 6) {
-                    Text(value).font(.system(size: 21, weight: .semibold)).monospacedDigit()
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.headline).foregroundStyle(.secondary)
-                }
-            }
-            .lineLimit(1).minimumScaleFactor(0.70)
-            .padding(.horizontal, 18).padding(.vertical, 10)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(GlassSurface())
-            .contentShape(RoundedRectangle(cornerRadius: 20))
-        }
-        .buttonStyle(TileButtonStyle())
-        .accessibilityLabel("\(title), \(value)")
-    }
-}
-
-/// Keep read-only results legible, including during a scan.
-private struct TileButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
+    var checked = false
+    var partial = false
+    var toggle: (() -> Void)?
+    var review: (() -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var hovering = false
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(.white)
-            .brightness(enabled && hovering ? 0.045 : 0)
-            .opacity(configuration.isPressed ? 0.82 : 1)
+    var body: some View {
+        let look = group.presentation
+        let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
+        let solid = opaque || contrast == .increased
+        GeometryReader { proxy in
+            let w = proxy.size.width
+            let h = proxy.size.height
+            let size = min(196, w * 0.54, h * 0.84)
+            ZStack(alignment: .topLeading) {
+                GlassSurface(tint: look.color.opacity(0.37), radius: 17)
+                if !solid {
+                    RadialGradient(colors: [look.color.opacity(0.72), look.color.opacity(0.23), .clear],
+                                   center: UnitPoint(x: 0.94, y: 0.32), startRadius: 0, endRadius: size * 1.18)
+                }
+                GlassIcon(look.art, size: size)
+                    .shadow(color: look.color.opacity(0.42), radius: 14, y: 6)
+                    .scaleEffect(hovering && !reduceMotion ? 1.045 : 1)
+                    .position(x: w - size * 0.28, y: size * 0.27)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 6) {
+                    if let toggle {
+                        Button(action: toggle) {
+                            HStack(spacing: 8) {
+                                Image(systemName: partial ? "minus" : "checkmark")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(checked ? Color.white : Color.clear)
+                                    .frame(width: 22, height: 22)
+                                    .background(.white.opacity(checked ? 0.19 : 0.06), in: RoundedRectangle(cornerRadius: 6))
+                                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(0.42)))
+                                Text(look.title)
+                            }.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityRepresentation {
+                            Toggle(look.title, isOn: Binding(get: { checked }, set: { if $0 != checked { toggle() } }))
+                                .toggleStyle(.checkbox)
+                                .accessibilityValue(partial ? "Partially selected" : checked ? "Selected" : "Not selected")
+                        }
+                    } else {
+                        Text(look.title)
+                    }
+                    Spacer(minLength: 0)
+                    Text(value)
+                        .font(.system(size: 29, weight: .semibold))
+                        .tracking(-0.55).monospacedDigit()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 6) {
+                        Text(caption).font(.system(size: 15, weight: .regular)).foregroundStyle(.white.opacity(0.84))
+                        Spacer(minLength: 0)
+                        if let review {
+                            Button("Review", action: review)
+                                .accessibilityLabel("Review \(look.title)")
+                                .fixedSize()
+                        }
+                    }.frame(height: 30)
+                }
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1).minimumScaleFactor(0.70)
+                .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 12)
+            }
+            .frame(width: w, height: h)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.white.opacity(hovering ? 0.40 : checked ? 0.24 : 0.08)))
             .onHover { hovering = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: hovering)
+        }
     }
 }

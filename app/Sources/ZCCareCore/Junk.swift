@@ -149,6 +149,8 @@ public struct Cleared: Sendable, Equatable {
     /// what did not fail. An entry that failed may have gone in part, so it
     /// is measured again and what it lost counts.
     public var freed: Int64 = 0
+    public private(set) var removedCount = 0
+    public private(set) var removedBytes: Int64 = 0
     /// What the entries that failed still take.
     public var left: Int64 = 0
 
@@ -158,11 +160,14 @@ public struct Cleared: Sendable, Equatable {
         let failed = Set(removal.failures.map(\.name))
         let moved = Set(removal.trashed.map(\.original))
         for (url, size) in measured {
+            if removal.missing.contains(url.path) { continue }
             if failed.contains(url.lastPathComponent) {
                 let now = remeasure(url)
                 freed += max(size - now, 0)
                 left += now
             } else if permanently || moved.contains(url.path) {
+                removedCount += 1
+                removedBytes += size
                 freed += size
             }
         }

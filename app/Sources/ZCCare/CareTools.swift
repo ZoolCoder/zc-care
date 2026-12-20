@@ -19,20 +19,47 @@ private struct Tool: Identifiable {
 struct MyTools: View {
     @Bindable var care: Care
     @State private var search = ""
+    @AppStorage("savedToolTitles") private var savedTitles = ""
+
+    private var saved: Set<String> { Set(savedTitles.split(separator: "\n").map(String.init)) }
 
     var body: some View {
         VStack(spacing: 0) {
-            CareHeader(module: .tools, subtitle: "Every tool in one place", search: $search)
             let results = shown
+            let favorites = saved
+            let pinned = results.filter { favorites.contains($0.id) }
+            let other = results.filter { !favorites.contains($0.id) }
+            CareHeader(module: .tools, subtitle: "Use the bookmark to keep tools at the top", search: $search)
             ScrollView {
                 if results.isEmpty {
                     ContentUnavailableView.search(text: search)
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 14)], spacing: 14) {
-                    ForEach(results) { ToolCard(tool: $0, busy: care.store.busy != nil) }
+                VStack(alignment: .leading, spacing: 18) {
+                    if !pinned.isEmpty {
+                        Text("Saved").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                        grid(pinned, isSaved: true)
+                    }
+                    if !other.isEmpty {
+                        if !pinned.isEmpty {
+                            Text("More Tools").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                        }
+                        grid(other, isSaved: false)
+                    }
                 }
                 .padding(.horizontal, 28)
                 .padding(.bottom, 70)
+            }
+        }
+    }
+
+    private func grid(_ tools: [Tool], isSaved: Bool) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 14)], spacing: 14) {
+            ForEach(tools) { tool in
+                ToolCard(tool: tool, busy: care.store.busy != nil, saved: isSaved) {
+                    var titles = saved
+                    if isSaved { titles.remove(tool.id) } else { titles.insert(tool.id) }
+                    savedTitles = titles.sorted().joined(separator: "\n")
+                }
             }
         }
     }
@@ -44,19 +71,15 @@ struct MyTools: View {
 
     private var tools: [Tool] {
         let care = care
-        let mail = Junk.spots(home: NSHomeDirectory()).first { $0.id == "mail" }
         return [
             Tool(title: "Screen Cleaning Mode", detail: "Keyboard locks and screens go black, so nothing types while you wipe.",
                  symbol: "display", colors: Tint.blue, isNew: true) { ScreenCleaner.shared.start() },
             Tool(title: "AI Clutter", detail: "Remove AI tool caches, logs, temp files and old versions you no longer need.",
-                 symbol: "brain.head.profile", colors: Tint.violet, button: "Review", isNew: true) { care.open(.cleanup) },
+                 symbol: "brain.head.profile", colors: Tint.violet, button: "Review", isNew: true) { care.reviewCleanup(.ai) },
             Tool(title: "System Junk", detail: "Clear caches, logs and build output that come back on their own.",
-                 symbol: "trash.fill", colors: Tint.green, button: "Review") { care.open(.cleanup) },
+                 symbol: "trash.fill", colors: Tint.green, button: "Review") { care.reviewCleanup(.system) },
             Tool(title: "Mail Attachments", detail: "Remove attachment copies Mail saved on opening; the mail keeps them.",
-                 symbol: "paperclip", colors: Tint.blue, button: "Clean", isNew: true) {
-                if let mail { Task { await care.store.clean(mail) } }
-                else { care.store.message = Store.Message(text: "Mail has no attachments here", failed: false) }
-            },
+                 symbol: "paperclip", colors: Tint.blue, button: "Review", isNew: true) { care.reviewCleanup(.mail) },
             Tool(title: "Trash Bins", detail: "Empty the Trash; what is in it is deleted for good.", symbol: "xmark.bin.fill", colors: Tint.gray,
                  button: "Empty Trash…") { Task { await care.store.emptyTrash() } },
             Tool(title: "Large and Old Files", detail: "Find big files and downloads you have not opened in months.",
@@ -88,7 +111,7 @@ struct MyTools: View {
             },
             Tool(title: "Background Items", detail: "See what runs unseen and turn it off.",
                  symbol: "gearshape.2.fill", colors: Tint.pink) { care.open(.protection) },
-            Tool(title: "Malware Finder", detail: "Check every app's signature with Gatekeeper.",
+            Tool(title: "Gatekeeper Checks", detail: "Review how macOS assesses installed apps and their signatures.",
                  symbol: "ladybug.fill", colors: Tint.pink) { care.open(.protection) },
             Tool(title: "Application Permissions", detail: "Review which apps can use the camera, the screen and your files.",
                  symbol: "lock.fill", colors: Tint.pink) { care.open(.protection) },
@@ -107,17 +130,30 @@ struct MyTools: View {
 private struct ToolCard: View {
     let tool: Tool
     let busy: Bool
+    let saved: Bool
+    let toggleSaved: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top) {
                 SymbolTile(symbol: tool.symbol, colors: tool.colors, size: 50)
                 Spacer()
-                if tool.isNew {
+                if tool.isNew && !saved {
                     Text("New").font(.caption2.weight(.bold))
                         .padding(.horizontal, 7).padding(.vertical, 3)
                         .background(Capsule().fill(Color.white.opacity(0.18)))
                 }
+                Button(action: toggleSaved) {
+                    Image(systemName: saved ? "bookmark.fill" : "bookmark")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(saved ? Theme.accent : .white.opacity(0.84))
+                        .frame(width: 30, height: 30)
+                        .background(.white.opacity(0.08), in: Circle())
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(saved ? "Remove \(tool.title) from Saved" : "Save \(tool.title)")
+                .help(saved ? "Remove from Saved" : "Save to the top of My Tools")
             }
             Text(tool.title).font(.headline).padding(.top, 4)
             Text(tool.detail).font(.callout).foregroundStyle(.secondary).lineLimit(3)

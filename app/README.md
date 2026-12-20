@@ -7,7 +7,7 @@
 
 <h1 align="center">ZC Care</h1>
 
-ZC Care is the macOS menu bar app for [zc-care](../README.md). It
+ZC Care is the macOS app for [zc-care](../README.md). It
 shows what the CLI would change, your Mac's vitals and outdated packages,
 and opens the **Care window**, which cleans, protects and tunes the Mac.
 Nothing changes until you approve it.
@@ -45,7 +45,12 @@ installed ~/Applications/ZCCare.app; open it once, then tick Open at login
 ```
 
 This builds `bin/app.noindex/ZCCare.app`, signs it ad hoc and copies it to
-`~/Applications`. ZC Care has no Dock icon; look for the mark in the menu bar.
+`~/Applications`. ZC Care appears in the Dock and the menu bar while running.
+
+Click the Dock icon to bring back the same page after minimizing or closing
+the main window. Use the yellow button to minimize, the green button for
+full screen, or Option-click green to zoom. Closing the window leaves the
+menu bar available. Quit ZC Care with ⌘Q.
 
 A Finder-opened app gets no shell environment. ZC Care therefore:
 
@@ -103,10 +108,14 @@ flowchart LR
 
 ## The panel
 
-Click the mark, or press ⌃⌥Z, to open the panel. It opens on the Mac
-page; the laptop button at its foot opens the other pages, *Plan* and
-*Apply*, and shows a dot when one of them holds something to do. The arrow beside
-it reads the Mac again (⌘R). The sparkle opens Smart Care.
+Click the menu bar mark or press ⌃⌥Z to open the panel. Live readings start
+while the security checks run. Select **Mac Health** to review findings or
+**Protection** to see which checks passed, need attention or were ignored.
+The recommendation opens the relevant detail beside the dashboard.
+
+The ZC Care mark at the bottom left opens Smart Care, **All Features**, the
+other panel pages, *Plan* and *Apply*. A dot means a page needs attention.
+The gear offers Refresh (⌘R), Settings (⌘,) and Quit (⌘Q).
 
 | Page | Shows |
 |---|---|
@@ -127,33 +136,123 @@ The panel's settings turn on:
 - the weekly Smart Care scan
 - opening at login
 
-Each tile on the Mac tab opens a detail. *Free Up* on Disk shows
-what the drives read and write each second, lists connected drives, disk images and shares, each with an Eject button, then
-the folders it can clear, with their sizes. *Free Up* on Memory graphs the last five minutes and splits
-memory into app memory, wired, compressed, cached files, free and swap. *Top Apps* on CPU lists what is
-busy. *Details* on Battery shows its condition, capacity, cycles,
-temperature, time left and charger, what keeps the Mac or its screen awake and for how long, when it last slept and woke and why, its upkeep wakes and the battery used asleep over the past day, then the apps using the most CPU; *Top Apps* on CPU starts with a graph of the last five minutes (*Copy Readings* copies them for a spreadsheet) and each core's load, then the GPU, fan and
-power readings. *Details* on the network tile shows the connection's
-service, addresses, router, DNS, proxies and VPNs, on Wi-Fi the signal, standard, channel, rate and security, runs a speed test, lists the five
-processes moving the most data and how fast, and lists your apps listening on a port, marked Network when other devices can try to connect. *Details* on the devices tile lists the displays, with pixels and refresh rate, and what is plugged into USB. The bottom bar opens ZC Care and the settings.
+Select a monitor to open its details alongside the dashboard, or in place
+on a narrow display. Select it again, click × or press ⌘[ to return.
+In the floating panel Escape goes back one level, then closes the panel.
+From the main app, **Menu Panel** returns to the dashboard.
+
+- **Disk** shows available space, read and write rates, connected volumes
+  and folders you can clear. *Free Up* opens the review without deleting files.
+  **Open Cleanup** continues in the main app.
+- **Memory** shows usage, pressure, swap, the busiest apps and a five-minute
+  graph. The breakdown includes app, wired, compressed, cached and free memory.
+  Select **Top Apps** to inspect processes. *Quit* asks for confirmation.
+- **Battery** shows condition, charge cycles, power, sleep history and the
+  apps keeping your Mac awake. It appears on Macs with a battery.
+- **CPU** shows the last five minutes of load, sensor readings, the busiest
+  apps and per-core load. *Copy Readings* copies the graph data.
+- **Network** shows connection details, Wi-Fi quality, traffic by process
+  and listening ports. *Test Speed* starts a network test using your connection.
+  You can cancel it at the top of Network or switch cards while it runs.
+- **Connected Devices** lists Bluetooth peripherals, displays and USB devices.
 
 If [SketchyBar](https://github.com/FelixKratz/SketchyBar) is installed,
 ZC Care sends it the count of open items for its `zccare` item.
 
 ## ZC Care
 
+Smart Care runs eight checks in parallel. The five cards show what’s being
+checked and display results as they arrive. Choose **Minimize** to keep the
+scan running in the Dock or open another module and follow progress in the
+sidebar. With Reduce Motion enabled, the cards update without moving.
+
+The five cards keep their positions from scan to results. Only Cleanup
+and Applications have checkmarks. They control cleanup and package
+updates, with the combined selection next to **Run…**. **Review** on
+Protection opens health findings. Performance lists due tasks and startup
+items. Each maintenance task has a separate confirmation. My Clutter
+lets you search, sort, compare duplicate locations and reveal files in
+Finder. Neither review adds anything to **Run…**.
+**Review Changes** opens the first selected section. Choose a section
+on the left and a group in the middle. The badge shows the selected
+size. Check individual files or folders on the right, sort by name or
+size, or use Search and select just the matches. The chevron beside a
+file reveals its location and **Show in Finder**. Search changes which
+rows are visible. The footer still counts the whole plan. **Deselect All**
+clears every group and update. Control-click a file and choose **Select
+Only This Item** to clear the rest and keep just that entry.
+Choose individual package updates by version. ZC Care checks that the
+plan contains exactly the selected package updates before asking to apply it.
+
+**Done** and **Back** return to the overview with your choices intact.
+**Run…** asks for confirmation separately for system junk, AI clutter
+and the package plan. Cancel stops the remaining steps. A fresh Smart Care
+scan leaves folders with individually selected entries unchecked so an
+old selection can’t turn into a whole-folder cleanup.
+
+After confirmation, Smart Care shows the active group and advances as
+each group finishes. **View Log** lists the results and any skipped items.
+**My Activity** leads to Put Back for recoverable items. Files moved to
+Trash still occupy disk space. **Done** returns to the scan results.
+
+In **Cleanup**, scan once and open **Review All Junk** or a category’s
+**Review** button. Choose a group, then check individual files or folders.
+A checked folder includes its contents. Nothing starts checked. Search with
+⌘F, sort by size or name, and use **Show Selected** to see your choices
+across categories. **Done** keeps the selection. **Rescan** clears it.
+
+Each group has its own confirmation. The scan total excludes optional groups
+and Trash. **Trash Bins** reveals selected items in Finder. Emptying all the
+Trash is a separate action in **My Tools**.
+
+In **Space Lens**, choose a location and click **Scan**. In size order, folders
+with more than eight entries show the seven largest and a combined
+**Other Items** bubble. Click that bubble or its list row to expand the
+remaining entries, including hidden files. Search and name sorting show
+individual rows. Press Return to open a single search result.
+
+Small bubbles have a minimum size so they remain clickable. Compare the
+byte counts for precision. A ≥ sign marks a partial reading.
+
+The startup map includes both macOS and user data. It skips mounted volumes,
+the duplicate Data path and media libraries. Snapshots and unreadable files
+can make disk usage higher than the mapped total. If folder reads stall,
+the startup map keeps completed measurements and flags partial sizes.
+Press ⌘↑ to go up one level. Back and Forward restore the search and
+highlight for each folder.
+
+Double-click a bubble or use its row’s arrow to open a folder. Click a
+breadcrumb, or press ⌘[ and ⌘] to go back and forward. Use ⌘F to search
+the open folder. Double-clicking a file reveals it in Finder. Use **Growth**
+to compare saved Home scans. **Disk Details** opens the volume and health
+report.
+
+Check eligible files and folders inside your home directory from any live
+map. Use the checkbox in the list or on a bubble. The selection follows you
+between folders. Selecting a folder includes its contents. System, hidden,
+protected and partially read items stay browse-only.
+
+In **Review Selection**, check the paths and uncheck anything you want to keep.
+**Move to Trash** confirms the checked items together. Space Lens always uses
+the macOS Trash, even if permanent deletion is enabled elsewhere. **View Log**
+shows the outcome for each item. **Back to Map** returns to the same location.
+A fresh scan clears the selection. Rescan a saved Home overview to see all
+items and make selections.
+
+![Space Lens with sample folder sizes](../docs/modules/ROOT/images/care-space-lens.png)
+
 | Module | Does |
 |---|---|
-| Smart Care | Scans everything at once: junk, clutter, updates, health. *Run* cleans up, then updates. |
-| Cleanup | Clears caches, logs, build output, npx packages and Mail downloads. Clears AI clutter: Claude Code temp files and old versions, and the caches and logs of Claude, Cursor, ChatGPT, Windsurf, Codex and Chrome DevTools MCP. Empties the Trash. |
+| Smart Care | Checks storage, system health, startup items, apps and updates. Choose **Review Changes** to edit selections, then **Done** to return to results. **Run…** opens the first confirmation. |
+| Cleanup | Clears caches, logs, build output, npx packages and Mail downloads. Clears AI clutter: Claude Code temp files and old versions, and the caches and logs of Claude, Cursor, ChatGPT, Windsurf, Codex and Chrome DevTools MCP. Reviews Mail attachments and Trash contents. |
 | Protection | Shows issues found and checks passed; FileVault, firewall, SIP and security responses beside Gatekeeper's verdict per app, background apps, extensions (Safari, Finder, Share, Quick Look, Spotlight, Notification Center, Action, Photos and system extensions, with host app, state, and a flag when the host app is gone or the developer unidentified), the privacy permissions apps hold (with Reset), Recent Items to clear, known Wi-Fi networks to forget, and each browser's history, cookies, cache, site data and saved tabs, cleared only while that browser is closed. |
 | Performance | Manages login items and runs maintenance: free RAM, flush DNS, thin Time Machine snapshots, reindex Spotlight, verify the startup disk, reset Quick Look, clear font caches, clean Homebrew, Docker and simulators. Top processes by CPU or memory with *Quit* and *Force Quit*; ZC Care, system daemons and other users' processes cannot be quit. |
 | Applications | Uninstalls an app with what it keeps in the Library, its files split into app, data, caches, settings and logs. *Adopt* replaces a hand-installed app in `/Applications` with its Homebrew cask. Finds leftovers of removed apps. *Updates* lists newer versions from each app's own update feed, Homebrew and the App Store. *Intel Only* lists apps that need Rosetta. Apps in `~/Applications` are listed too; a copy installed twice is flagged, and uninstalling it leaves the settings the other copy uses. Leftovers also lists installer package receipts and whether their files remain. |
 | My Clutter | Finds large files, duplicates, similar images (Vision keeps the one with the most pixels), old downloads and installers. Large files filter by kind (videos, music, pictures, archives, installers, documents) and by not opened for a year. |
-| Space Lens | Maps what fills your home folder. *Startup Disk* shows hidden volumes, snapshots, purgeable space and the drive's health. |
+| Space Lens | Explore Home, the startup disk or a chosen folder with a size-sorted list and a bubble map. *Disk Details* shows hidden volumes, snapshots, purgeable space and the drive's health. |
 | Cloud Cleanup | Lists the files cloud drives keep downloaded; *Remove Download* frees them and keeps them in the cloud. |
 | Developer | Finds `node_modules` and virtualenvs of projects untouched for 90 days, and local models from Ollama, LM Studio and Hugging Face. Homebrew: unneeded dependencies with *Remove…* (never one the config declares), what `brew cleanup` would free, and `brew doctor` warnings. Simulator runtimes with *Delete* (permanent, Xcode downloads them again), and Android system images and AVDs with *Show in Finder*. |
-| My Tools | Lists every tool as a searchable card, including *Screen Cleaning Mode*. |
+| My Tools | Search the tool cards and bookmark favorites to keep them under **Saved** on this Mac. Gatekeeper Checks shows macOS app assessments. |
 | My Activity | Shows Mac health, disk use, what ZC Care freed by kind, a tile each for protection, updates, maintenance and the startup drive, recommendations and recent runs. |
 
 <p align="center">
@@ -198,7 +297,7 @@ outside what Cleanup clears.
   history and cookies. An ad hoc signed build is a new app to macOS, so each
   rebuild asks again; once access has worked, the main window says when it
   stops.
-- **Finder automation** lets Cleanup empty the Trash. It asks once.
+- **Finder automation** lets My Tools empty the Trash. It asks once.
 
 ## URLs
 

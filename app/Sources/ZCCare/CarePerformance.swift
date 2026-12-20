@@ -16,7 +16,7 @@ struct PerformanceView: View {
     var body: some View {
         VStack(spacing: 0) {
             CareHeader(module: .performance, subtitle: care.startup.count == 1 ? "1 item starts with your session" : "\(care.startup.count) items start with your session",
-                   action: ("Rescan", { Task { await care.loadAgents() } }))
+                   busy: care.loadingAgents, action: ("Rescan", { Task { await care.loadAgents() } }))
             Picker("Show", selection: $part) {
                 ForEach(Part.allCases, id: \.self) { Text(label($0)) }
             }

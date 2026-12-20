@@ -52,6 +52,7 @@ final class Care {
     let store: Store
     var module: Module = .smartCare
     var scanning = false
+    private(set) var scanProgress = SmartScanProgress()
     /// The scans to run again once the running one ends: files came back
     /// from the Trash while it ran, and it may not have seen them.
     private var rescansAfterScan: Set<ActivityEntry.Rescan> = []
@@ -91,7 +92,8 @@ final class Care {
     var colimaDisk: Int64 = 0
     var xcodeSpots: [XcodeSpot] = []
     /// Caches, logs, temp files and old versions AI tools leave.
-    var aiJunk: [AIJunk] = []
+    private var aiSpots: [AIJunk] = []
+    var aiJunk: [AIJunk] { AIClutter.merged(aiSpots) }
     var scanningAI = false
     /// Preference files macOS cannot read, attachments Mail keeps beside
     /// online mail, and the Trash of each volume, for Cleanup.
@@ -101,7 +103,20 @@ final class Care {
     /// Folders in /tmp and the user's temp folder that runs left behind.
     var tempFolders: [LargeFile] = []
     var scanningCleanup = false
+    var cleanupGroups: [CleanupGroup] = []
+    var cleanupSelection = CleanupSelection()
+    var cleanupCategory: CleanupSelection.Category?
+    var cleanupFocus: [CleanupSelection.Category: CleanupSelection.Group] = [:]
+    var cleanupScanned = false
+    var trashComplete = false
+    var standaloneRun: CleanupRun?
+    var scanningStandalone = false
+    var cleanupScanning: Bool { scanningStandalone || scanningCleanup || scanningAI || monitor.scanning }
+    var cleanupBusy: Bool { smartBusy || cleanupScanning || handlingCleanup }
+    var handlingCleanup = false
+
     var scanningDeveloper = false
+    private(set) var developerScanStatus = "Project folders and dependencies"
     /// Whether a developer scan has finished: before one, a nil `docker`
     /// means unknown, not down.
     var scannedDeveloper = false
@@ -164,11 +179,17 @@ final class Care {
     var scanningCloud = false
     var space: SpaceScan?
     var scanningSpace = false
-    @ObservationIgnored private var spaceRun: Task<SpaceNode??, Never>?
+    let lens = LensBrowser()
+    @ObservationIgnored private var spaceRun: Task<SpacePage??, Never>?
     var apps: [InstalledApp] = []
     /// Ids of Setapp and other-volume apps, read once per scan.
     var externalIDs: Set<String> = []
     var loadingApps = false
+    var loadingAgents = false
+    private var appsMeasured = 0
+    var appScanStatus: String {
+        appsMeasured == 0 ? "Finding installed apps…" : "Measured \(appsMeasured) of \(apps.count) apps"
+    }
     var icons: [String: NSImage] = [:]
     var agents: [LaunchAgent] = []
     /// When each launch agent and background item first appeared.
@@ -195,8 +216,9 @@ final class Care {
         store.ignoreListChanged = { [weak self] in self?.applyIgnoreList() }
         store.spaceGrowth = { [weak self] in self?.recentGrowth }
         // Files back from the Trash belong in their lists again.
-        store.putBackDone = { [weak self] kind in
+        store.putBackDone = { [weak self] kind, restored in
             guard let self else { return }
+            if kind == .files { Task { await self.restoreSpace(restored) } }
             if scanning { rescansAfterScan.formUnion(kind.rescans) } else { Task { await self.rescan(kind.rescans) } }
         }
     }
@@ -217,8 +239,10 @@ final class Care {
         models.removeAll { $0.paths.contains(where: list.touches) }
         apps.removeAll { list.touches($0.url) }
         orphans = orphans?.filter { !$0.paths.contains(where: list.touches) }
-        aiJunk.removeAll { $0.paths.contains(where: list.touches) }
+        aiSpots.removeAll { $0.paths.contains(where: list.touches) }
         tempFolders = list.keep(tempFolders)
+        brokenPrefs = list.keep(brokenPrefs)
+        mailAttachments = list.keep(mailAttachments)
         cloud = cloud?.map { scan in
             var scan = scan
             scan.files = list.keep(scan.files)
@@ -267,8 +291,7 @@ final class Care {
     /// ChatGPT's caches and logs already count in `junk`.
     var aiBeyondJunk: Int64 { aiOutsideJunk.reduce(0) { $0 + $1.size } }
     var aiOutsideJunk: [AIJunk] {
-        let roots = store.spotsToCleanAll.map { $0.path + "/" }
-        return aiJunk.filter { j in !j.paths.allSatisfy { p in roots.contains { p.path.hasPrefix($0) } } }
+        AIClutter.merged(aiSpots, excluding: store.spotsToCleanAll.map(\.path))
     }
     var developer: Int64 { (dependencies + buildOutputs).reduce(0) { $0 + $1.size } + models.reduce(0) { $0 + $1.size } }
     var startup: [LaunchAgent] { agents.filter { $0.enabled && ($0.runAtLoad || $0.keepAlive) } }
@@ -284,8 +307,9 @@ final class Care {
 
     func hasResults(_ m: Module) -> Bool {
         switch m {
-        case .smartCare, .cleanup, .clutter, .apps, .performance, .developer: scannedAt != nil
-        case .spaceLens: space != nil
+        case .cleanup: cleanupScanned
+        case .smartCare, .clutter, .apps, .performance, .developer: scannedAt != nil
+        case .spaceLens: lens.current != nil || space != nil
         case .cloud: cloud != nil
         default: false
         }
@@ -298,10 +322,22 @@ final class Care {
         switch m {
         case .smartCare: await scan()
         case .cleanup:
+            guard !scanningStandalone, !handlingCleanup else { return }
+            scanningStandalone = true
+            defer { scanningStandalone = false }
+            while scanningCleanup || scanningAI || monitor.scanning || reviewing || removing || store.busy != nil {
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            }
+            cleanupSelection = CleanupSelection()
+            cleanupFocus = [:]
+            cleanupCategory = nil
+            standaloneRun = nil
             async let junk: Void = monitor.scan()
             async let ai: Void = scanAI()
             async let rest: Void = scanCleanup()
             _ = await (junk, ai, rest)
+            cleanupGroups = buildCleanupGroups()
+            cleanupScanned = true
         case .clutter: await scanFiles()
         case .developer: await scanDeveloper()
         case .apps: await loadApps()
@@ -317,6 +353,10 @@ final class Care {
     /// Reads everything the cards show at once.
     func scan() async {
         guard !scanning, !reviewing else { return }
+        smartSection = nil
+        cleanupRun = nil
+        selection.forgetEntries()
+        scanProgress = SmartScanProgress()
         scanning = true
         defer {
             scanning = false
@@ -327,18 +367,51 @@ final class Care {
             }
         }
         await store.connected()
-        async let junk: Void = monitor.scan()
-        async let state: Void = store.refresh()
-        async let files: Void = scanFiles()
-        async let apps: Void = loadApps()
-        async let agents: Void = loadAgents()
-        async let developer: Void = scanDeveloper()
-        async let ai: Void = scanAI()
-        async let disk: Void = loadDisk()
-        _ = await (junk, state, files, apps, agents, developer, ai, disk)
+        await withTaskGroup(of: SmartScanProgress.Read.self) { group in
+            for read in SmartScanProgress.Read.allCases {
+                group.addTask {
+                    await self.performRead(read)
+                    return read
+                }
+            }
+            for await read in group { scanProgress.finish(read) }
+        }
         scannedAt = .now
         fresh = true
         save()
+    }
+
+    private func performRead(_ read: SmartScanProgress.Read) async {
+        switch read {
+        case .caches: await monitor.scan()
+        case .ai: await scanAI()
+        case .disk: await loadDisk()
+        case .system: await store.refresh()
+        case .agents:
+            loadMaintenance()
+            await loadAgents()
+        case .apps: await loadApps()
+        case .files: await scanFiles()
+        case .developer: await scanDeveloper()
+        }
+        // A read already started from the menu or another module may have
+        // coalesced this request. Its card must wait for that read as well.
+        while isReading(read), !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+    }
+
+    private func isReading(_ read: SmartScanProgress.Read) -> Bool {
+        switch read {
+        case .caches: monitor.scanning
+        case .ai: scanningAI
+        case .disk: loadingDisk
+        case .system: store.refreshing
+        case .agents: loadingAgents
+        case .apps: loadingApps
+        case .files: scanningFiles || findingDuplicates
+        case .developer: scanningDeveloper
+        }
     }
 
     /// Runs again only the scans whose lists put-back files came from.
@@ -502,7 +575,13 @@ final class Care {
     }
 
     var selection = SmartSelection()
+    var smartSection: SmartSection?
+    var cleanupRun: CleanupRun?
     private(set) var reviewing = false
+
+    var suggestedMaintenance: [MaintenanceTask] {
+        Maintenance.due(maintenance, log: store.activity)
+    }
 
     var smartPackages: [Item]? {
         store.setupProblem == nil ? store.snapshot?.reviewablePackages : nil
@@ -512,44 +591,58 @@ final class Care {
         scanning || reviewing || monitor.scanning || scanningAI || store.refreshing || store.busy != nil || removing
     }
 
-    private var selectedStages: [SmartSelection.Stage] {
+    var selectedStages: [SmartSelection.Stage] {
         let amounts = Dictionary(uniqueKeysWithValues: store.spotsToCleanAll.map { ($0.id, monitor.junk[$0.id] ?? 0) })
         return selection.stages(junk: amounts, ai: aiOutsideJunk.filter { $0.size > 0 }, packages: smartPackages)
     }
 
-    /// The panel's cleanup prompt, AI review and package plan each ask
-    /// independently. No sheet is open when a subsequent prompt begins.
-    func run() async {
-        guard !smartBusy, scannedAt != nil, !selectedStages.isEmpty else { return }
+    /// Each step confirms its own scope. Never widen an edited selection.
+    func run(expected: [SmartSelection.Stage], choices: SmartSelection) async {
+        guard !smartBusy, cleanupRun == nil, scannedAt != nil, !expected.isEmpty, choices == selection, selectedStages == expected else { return }
         reviewing = true
         store.message = nil
         defer { reviewing = false }
         let permanent = store.deletesPermanently
-        var completedSteps = 0
+        let report: @MainActor (CleanupRun.Event) -> Void = { event in
+            if self.cleanupRun == nil {
+                self.cleanupRun = CleanupRun(permanent: permanent, stages: expected)
+            }
+            self.cleanupRun?.receive(event)
+        }
         let ok = await selection.review(current: { self.selectedStages }) { stage in
             guard store.busy == nil, !scanning, !monitor.scanning, !scanningAI, !store.refreshing,
                   permanent == store.deletesPermanently else { return false }
             switch stage {
-            case .junk:
-                guard await store.cleanAll() else { return false }
+            case .junk(let amounts):
+                guard await store.cleanSelected(amounts, entries: choices.entries, progress: report) else { return false }
+                selection.forgetFolderEntries()
                 // Cleared cache folders may also have supplied AI results.
                 // Refresh those paths before checking the remaining stages.
-                if !aiJunk.isEmpty { await scanAI() }
-                completedSteps += 1
+                if !aiJunk.isEmpty {
+                    report(.started("Refreshing cleanup results"))
+                    await scanAI()
+                }
                 return true
             case .ai(let items):
-                guard await cleanAI(items) else { return false }
-                completedSteps += 1
+                guard await cleanAI(items, progress: report) else { return false }
                 return true
-            case .packages:
+            case .packages(let items):
                 // Last step. The package manager presents the actual plan
                 // and reports its own cancellation, failure or completion.
-                return await store.updateAll()
+                if store.message?.failed != true { store.message = nil }
+                cleanupRun?.receive(.packages(items.count))
+                return await store.updatePackages(items)
             }
         }
-        if !ok, store.message?.failed != true {
-            let detail = completedSteps > 0 ? "See My Activity for completed work." : "No changes were made."
-            store.message = Store.Message(text: "Review stopped. " + detail, failed: false)
+        if cleanupRun != nil {
+            // Cancelling a subsequent package plan does not undo a finished cleanup.
+            let cleanedAllGroups = cleanupRun?.results.count == cleanupRun?.total
+            cleanupRun?.finish(stopped: !ok && !cleanedAllGroups)
+            save()
+            if !expected.contains(where: { if case .packages = $0 { return true }; return false }),
+               store.message?.failed != true { store.message = nil }
+        } else if !ok, store.message?.failed != true {
+            store.message = Store.Message(text: "Review stopped. No changes were made.", failed: false)
         }
     }
 
@@ -730,6 +823,7 @@ final class Care {
             return group.files.count > 1 ? group : nil
         }
         drop(ids)
+        lens.invalidate(ids)
         if let scan = space {
             let shown = ids.filter { scan.root.find($0) != nil }
             guard !shown.isEmpty else { return }
@@ -908,7 +1002,10 @@ final class Care {
     func scanDeveloper() async {
         guard !scanningDeveloper else { return }
         scanningDeveloper = true
-        defer { scanningDeveloper = false }
+        defer {
+            scanningDeveloper = false
+            developerScanStatus = "Project folders and dependencies"
+        }
         let home = NSHomeDirectory()
         let cache = Self.dependencySizes
         async let stale = Task.detached(priority: .utility) {
@@ -925,10 +1022,12 @@ final class Care {
         ((dependencies, activeBuilds), models, xcodeSpots, staleBuilds) = await (stale, found, xcode, builds)
         // A Cargo target idle for 90 days is listed with the dependencies already.
         let listed = Set(dependencies.map(\.id))
+        developerScanStatus = "Checking build files in idle projects"
         buildOutputs = await outputs.filter { !listed.contains($0.id) }
         // Offered for removal, so no longer only to be seen.
         let offered = Set(buildOutputs.map(\.id))
         activeBuilds.removeAll { offered.contains($0.id) }
+        developerScanStatus = "Checking container storage"
         await usage
         scannedDeveloper = true
         applyIgnoreList()
@@ -1212,7 +1311,7 @@ final class Care {
         let temp = "/private/tmp/claude-\(getuid())"
         let open = monitor.runningApps()
         let commands = await Monitor.commands()
-        aiJunk = await Walks.run { AIClutter.find(home: home, claudeTemp: temp, open: open, commands: commands) }
+        aiSpots = await Walks.run { AIClutter.findSpots(home: home, claudeTemp: temp, open: open, commands: commands) }
         applyIgnoreList()
     }
 
@@ -1223,10 +1322,14 @@ final class Care {
         defer { scanningCleanup = false }
         let home = NSHomeDirectory()
         let minimum = Self.mailAttachment
-        (brokenPrefs, mailAttachments, trashBins) = await Walks.run {
+        let (prefs, attachments, bins) = await Walks.run {
             (BrokenPreferences.find(home: home), MailAttachments.find(home: home, minimum: minimum),
-             TrashBins.find(home: home, volumes: TrashBins.mountedVolumes()))
+             TrashBins.read(home: home, volumes: TrashBins.mountedVolumes()))
         }
+        brokenPrefs = prefs
+        mailAttachments = attachments
+        trashBins = bins.bins
+        trashComplete = bins.complete
         tempFolders = await findTempFolders() ?? []
         applyIgnoreList()
     }
@@ -1271,26 +1374,6 @@ final class Care {
         }
     }
 
-    /// Clears every junk folder Clean All covers, after a look at the list.
-    func cleanAll() async {
-        guard store.busy == nil, !removing, !monitor.scanning else { return }
-        removing = true
-        defer { removing = false }
-        let spots = store.spotsToCleanAll
-        guard !spots.isEmpty else { return }
-        let items = spots.map { spot in
-            ReviewItem(id: spot.id, name: spot.title, detail: (spot.path as NSString).abbreviatingWithTildeInPath,
-                       size: monitor.junk[spot.id] ?? 0, icon: NSWorkspace.shared.icon(forFile: spot.path))
-        }
-        let review = Review(title: "Clean up \(Store.bytes(items.reduce(0) { $0 + $1.size }))?",
-                            note: "All of it comes back on its own when needed.", items: items, button: "Clean Up")
-        guard await confirm(review), store.busy == nil, !monitor.scanning else { return }
-        store.busy = "Cleaning up"
-        defer { store.busy = nil }
-        let (log, trashed) = await store.clean(spots, title: "System Junk")
-        finish(log, kind: .junk, trashed: trashed)
-    }
-
     /// Mail must be closed first: it writes an attachment back from its
     /// own index as long as it runs.
     func trashMailAttachments(_ files: [LargeFile]) async {
@@ -1307,34 +1390,50 @@ final class Care {
     /// Clears the picked junk as Cleanup clears caches: each tool makes it
     /// again when it needs it. It goes to the Trash unless Settings says to delete.
     @discardableResult
-    func cleanAI(_ picked: [AIJunk]) async -> Bool {
+    func cleanAI(_ picked: [AIJunk],
+                 progress: @MainActor (CleanupRun.Event) -> Void = { _ in }) async -> Bool {
         guard store.busy == nil, !picked.isEmpty else { return false }
         let total = picked.reduce(0) { $0 + $1.size }
         let list = picked.map { "\($0.tool), \($0.kind): \(Store.bytes($0.size))" }.joined(separator: "\n")
             + "\n\n" + Alerts.lines(picked.flatMap(\.paths).map { ($0.path as NSString).abbreviatingWithTildeInPath })
+        let permanent = store.deletesPermanently
         guard Alerts.confirm("Clear \(Store.bytes(total)) of AI clutter?",
                              list + "\n\nChats, settings, sessions and whatever is running stay. "
                                  + (store.deletesPermanently ? "The rest is deleted for good, not moved to the Trash."
                                                              : "The rest moves to the Trash; My Activity can put it back."),
-                             button: "Clear"), store.busy == nil else { return false }
+                             button: permanent ? "Delete Permanently" : "Move to Trash"),
+              store.busy == nil, store.deletesPermanently == permanent, !scanningAI else { return false }
         store.busy = "Clearing AI clutter"
+        progress(.started("AI Clutter"))
         defer { store.busy = nil }
         let home = NSHomeDirectory()
         let temp = "/private/tmp/claude-\(getuid())"
         let ignored = store.ignoreList
         let open = monitor.runningApps()
         let commands = await Monitor.commands()
-        let permanently = store.deletesPermanently
-        let removal = await Task.detached {
-            Removal.remove(AIClutter.stillJunk(picked, in: AIClutter.find(home: home, claudeTemp: temp, open: open, commands: commands))
-                .filter { !ignored.touches($0) }, permanently: permanently)
+        let (removal, removedCount, freed) = await Task.detached {
+            let fresh = AIClutter.find(home: home, claudeTemp: temp, open: open, commands: commands)
+            let urls = AIClutter.stillJunk(picked, in: fresh).filter { !ignored.touches($0) }
+            let result = Removal.remove(urls, permanently: permanent)
+            let paths = permanent ? result.deleted : Set(result.trashed.map(\.original))
+            var counted = Set<String>()
+            var bytes: Int64 = 0
+            for item in fresh {
+                for (url, size) in item.sizes where paths.contains(url.path) && counted.insert(url.path).inserted {
+                    bytes += size
+                }
+            }
+            return (result, paths.count, bytes)
         }.value
+        let missed = max(removal.stayed, picked.flatMap(\.paths).count - removedCount)
+        progress(.completed(.init(name: "AI Clutter", bytes: freed, count: removedCount, failures: missed)))
+        progress(.started("Refreshing cleanup results"))
         await scanAI()
-        let freed = max(total - picked.reduce(0) { sum, p in sum + (aiJunk.first { $0.id == p.id }?.size ?? 0) }, 0)
+        let action = permanent ? "deleted" : "moved to Trash"
+        store.message = Store.Message(text: "AI clutter · \(Store.bytes(freed)) \(action)" + removal.ending,
+                                      failed: !removal.failures.isEmpty)
         store.record(.ai, picked.count == 1 ? picked[0].tool : "AI Clutter", freed: freed, trashed: removal.trashed)
         monitor.readDisk()
-        store.message = Store.Message(text: "AI clutter: freed \(Store.bytes(freed))" + removal.ending,
-                                      failed: !removal.failures.isEmpty)
         return removal.failures.isEmpty
     }
 
@@ -1343,6 +1442,7 @@ final class Care {
     /// Lists the apps, then fills in sizes and last use as each is read.
     func loadApps() async {
         guard !loadingApps else { return }
+        appsMeasured = 0
         loadingApps = true
         defer { loadingApps = false }
         await store.connected()
@@ -1388,6 +1488,7 @@ final class Care {
             }
         } each: { id, size, used, added, intel in
             guard let i = apps.firstIndex(where: { $0.id == id }) else { return }
+            appsMeasured += 1
             apps[i].size = size
             apps[i].intelOnly = intel
             apps[i].lastUsed = running.contains(URL(fileURLWithPath: id).standardizedFileURL.path) ? .now : used
@@ -1808,6 +1909,9 @@ final class Care {
     }
 
     func loadAgents() async {
+        guard !loadingAgents else { return }
+        loadingAgents = true
+        defer { loadingAgents = false }
         let home = NSHomeDirectory()
         var found = await Task.detached {
             LaunchAgent.read(folders: [home + "/Library/LaunchAgents", "/Library/LaunchAgents"])
@@ -1904,6 +2008,7 @@ final class Care {
     }
 
     func quit(_ app: NSRunningApplication) {
+        guard store.busy == nil, Alerts.confirmQuit(app), !app.isTerminated else { return }
         app.terminate()
         Task {
             try? await Task.sleep(for: .seconds(1))
@@ -2209,30 +2314,136 @@ final class Care {
     /// The longest a Space Lens scan may take; du was stopped after as long.
     static let spaceLimit = Duration.seconds(15 * 60)
 
-    /// The home folder, three levels down, on this volume only: it takes
-    /// minutes, so the last one stays on disk.
-    func scanSpace() async {
-        guard !scanningSpace else { return }
-        scanningSpace = true
-        defer { scanningSpace = false }
+    /// Space Lens has one explicit confirmation in its review. Its promise
+    /// is always a recoverable move, independent of the general delete setting.
+    func moveSpaceSelectionToTrash() async {
+        let picks = lens.selection.confirmed
+        let urls = picks.map(\.url)
+        guard !picks.isEmpty, !removing, !scanningSpace, store.busy == nil, allowed(urls) else { return }
+        removing = true
+        lens.moving = true
+        lens.stopRequested = false
+        lens.finishedPaths = []
+        lens.status = "Checking selected items…"
+        defer {
+            removing = false
+            lens.moving = false
+            lens.status = nil
+            lens.movingPath = nil
+            lens.finishedPaths = []
+        }
         let home = NSHomeDirectory()
-        let run = Task { await Walks.run(within: Self.spaceLimit) { SpaceLens.measure(home) } }
+        guard picks.allSatisfy({ $0.isCurrent(home: home) }) else {
+            lens.selectionError = "A selected item changed or moved. Rescan to review it again."
+            return
+        }
+        guard await !openInApp(urls), !lens.stopRequested else { return }
+        let folders = picks.filter(\.directory)
+        if !folders.isEmpty {
+            guard let cwds = await workingDirectories() else { return }
+            let commands = await Monitor.commands()
+            for pick in folders {
+                if OpenFile.workingIn(pick.id, cwds).first != nil || AIClutter.used(pick.url, by: commands) {
+                    lens.selectionError = "\(pick.node.name) is in use. Close it or uncheck it to continue."
+                    return
+                }
+            }
+        }
+        guard !lens.stopRequested else { return }
+        guard store.busy == nil, allowed(urls),
+              picks.map(\.id) == lens.selection.confirmed.map(\.id),
+              picks.allSatisfy({ $0.isCurrent(home: home) }) else {
+            lens.selectionError = "The selection or a file changed. Check the items and try again."
+            return
+        }
+        store.busy = "Moving to Trash"
+        defer { store.busy = nil }
+        var log = RunLog(title: "Space Lens", permanent: false)
+        var moved: [Trashed] = []
+        for (index, pick) in picks.enumerated() {
+            if lens.stopRequested {
+                log.add(.init(name: pick.node.name, detail: pick.url.deletingLastPathComponent().path,
+                              size: pick.node.size, failure: "Skipped after Stop"))
+                continue
+            }
+            lens.movingPath = pick.id
+            lens.status = "Moving \(index + 1) of \(picks.count) to Trash…"
+            let result = await Task.detached(priority: .userInitiated) { () -> Removal? in
+                guard pick.isCurrent(home: home) else { return nil }
+                return Removal.trash([pick.url])
+            }.value
+            let failure: String?
+            if let result, result.trashed.contains(where: { $0.original == pick.id }) {
+                moved += result.trashed
+                lens.finishedPaths.insert(pick.id)
+                failure = nil
+            } else {
+                failure = result?.failures.first?.reason.label ?? "Item changed, moved or could not be verified"
+            }
+            log.add(.init(name: pick.node.name, detail: pick.url.deletingLastPathComponent().path,
+                          size: pick.node.size, failure: failure))
+        }
+        log.end()
+        if !moved.isEmpty {
+            forget(Set(moved.map(\.original)))
+            // The bytes still occupy the disk until Trash is emptied.
+            store.record(.files, "Space Lens · \(Store.counted(moved.count, "item")) moved to Trash", trashed: moved)
+            monitor.readDisk()
+        }
+        lens.selection.close()
+        lens.receipt = log
+    }
+
+    private func restoreSpace(_ restored: [Trashed]) async {
+        guard lens.current != nil || scanningSpace else { return }
+        let root = lens.reading != nil && lens.opening == nil ? lens.target : lens.root
+        let items = restored.filter { SpacePath.contains($0.original, below: root) }
+        guard !items.isEmpty else { return }
+        let measured = await Walks.run { items.compactMap(SpacePage.Return.init) }
+        while scanningSpace { try? await Task.sleep(for: .milliseconds(100)) }
+        guard root == lens.root else { return }
+        lens.restore(measured.filter { $0.item.matchesOriginal })
+        if root == NSHomeDirectory(), let folder = lens.folder(at: root), space?.root != folder {
+            space?.root = folder
+            try? space?.save(to: Self.savedSpace)
+        }
+    }
+
+    /// A new map replaces the last one only after a successful walk.
+    /// Opening a child keeps both the current map and its history available.
+    func scanSpace(opening child: String? = nil) async {
+        guard !scanningSpace, !lens.moving else { return }
+        let root = child == nil ? lens.target : lens.root
+        let path = child ?? root
+        if child != nil, lens.revisit(path) { return }
+        scanningSpace = true
+        lens.opening = child
+        lens.reading = path
+        let progress = LensProgress()
+        lens.progress = progress
+        defer { scanningSpace = false; spaceRun = nil; lens.reading = nil; lens.opening = nil }
+        let run = Task {
+            await Walks.run(within: Self.spaceLimit) {
+                SpacePage.read(path, below: root) { progress.record($0) }
+            }
+        }
         spaceRun = run
-        defer { spaceRun = nil }
         let finished = await run.value
-        // A cancelled walk saw part of the tree; kept, it would pass for all of it.
         guard !run.isCancelled else { return }
         guard let measured = finished else {
-            store.message = Store.Message(text: "Space Lens stopped: \(home) took over \(Self.spaceLimit.components.seconds / 60) minutes to measure.", failed: true)
+            store.message = .init(text: "Space Lens stopped after 15 minutes. Try a smaller folder.", failed: true)
             return
         }
-        guard let root = measured else {
-            store.message = Store.Message(text: "Space Lens could not read \(home).", failed: true)
+        guard let page = measured else {
+            store.message = .init(text: "Couldn’t read this folder. Check access or choose another location.", failed: true)
             return
         }
-        let scan = space?.followed(by: root) ?? SpaceScan(scannedAt: .now, root: root)
-        space = scan
-        try? scan.save(to: Self.savedSpace)
+        lens.accept(page, newRoot: child == nil)
+        if child == nil && path == NSHomeDirectory() {
+            let scan = space?.followed(by: page.folder) ?? SpaceScan(scannedAt: .now, root: page.folder)
+            space = scan
+            try? scan.save(to: Self.savedSpace)
+        }
     }
 
     /// What grew most by a Space Lens scan of the last week, and since

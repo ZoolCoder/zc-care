@@ -28,7 +28,7 @@ public struct SpaceNode: Codable, Sendable, Equatable, Identifiable {
     /// The node at `path`, searched from here down.
     public func find(_ path: String) -> SpaceNode? {
         if self.path == path { return self }
-        guard path.hasPrefix(self.path + "/") else { return nil }
+        guard path.hasPrefix(self.path == "/" ? "/" : self.path + "/") else { return nil }
         return children.lazy.compactMap { $0.find(path) }.first
     }
 

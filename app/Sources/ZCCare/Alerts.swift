@@ -39,6 +39,11 @@ enum Alerts {
         return run(alert) == .alertFirstButtonReturn
     }
 
+    static func confirmQuit(_ app: NSRunningApplication) -> Bool {
+        guard app != .current, app.activationPolicy == .regular, !app.isTerminated else { return false }
+        return confirm("Quit \(app.localizedName ?? "this app")?", "Save any work you want to keep before quitting.", button: "Quit")
+    }
+
     static func confirm(_ title: String, _ text: String, button: String) -> Bool {
         let alert = NSAlert()
         alert.messageText = title
@@ -50,11 +55,14 @@ enum Alerts {
 
     /// Put Back without Full Disk Access: macOS keeps the Trash closed,
     /// so the way is the Finder's own Put Back, or granting access.
-    static func trashClosed(_ title: String) -> PutBackWay? {
+    static func trashClosed(_ items: [Trashed]) -> PutBackWay? {
         let alert = NSAlert()
-        alert.messageText = "Put Back needs Full Disk Access"
-        alert.informativeText = "macOS keeps the Trash closed to ZC Care. Show \(title) in the Trash and choose "
-            + "File > Put Back in the Finder, or grant Full Disk Access and try again."
+        let names = items.prefix(3).map { ($0.inTrash as NSString).lastPathComponent }.joined(separator: "\n")
+        let rest = items.count > 3 ? "\n+ \(items.count - 3) more" : ""
+        alert.messageText = "Put back \(Store.counted(items.count, "item")) with Finder"
+        alert.informativeText = "Choose File → Put Back in Finder to restore the selected items to their original locations. "
+            + "ZC Care will update automatically.\n\n" + names + rest
+            + "\n\nFor direct restore in ZC Care, allow Full Disk Access in Privacy Settings."
         alert.addButton(withTitle: "Show in Trash")
         alert.addButton(withTitle: "Open Privacy Settings")
         alert.addButton(withTitle: "Cancel")
@@ -74,7 +82,7 @@ enum Alerts {
         _ = run(alert)
     }
 
-    /// A menu bar app is never frontmost; the alert must bring it forward.
+    /// Actions from the menu bar can start while another app is frontmost.
     private static func run(_ alert: NSAlert) -> NSApplication.ModalResponse {
         NSApp.activate()
         return alert.runModal()

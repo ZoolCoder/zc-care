@@ -4,10 +4,27 @@ public enum Grade: String, Sendable {
     case excellent = "Excellent", good = "Good", fair = "Fair", poor = "Needs Care"
 }
 
+/// The dashboard can show one detail at a time. Names also serve as panel deep links.
+public enum MacDetail: String, Sendable {
+    case summary, protection, disk, memory, cpu, battery, network, devices, updates
+}
+
 /// What the Mac tab recommends, with the button that does it.
 public struct Advice: Sendable, Equatable {
     public enum Action: Sendable, Equatable {
         case freeUp, memory, cpu, battery, security, updates, none
+
+        public var detail: MacDetail? {
+            switch self {
+            case .freeUp: .disk
+            case .memory: .memory
+            case .cpu: .cpu
+            case .battery: .battery
+            case .security: .protection
+            case .updates: .updates
+            case .none: nil
+            }
+        }
     }
 
     public var title: String
@@ -25,23 +42,23 @@ extension Vitals {
         if let disk, disk.isLow {
             let left = ByteCountFormatter.string(fromByteCount: disk.available, countStyle: .file)
             all.append(Advice(title: "Your disk is nearly full",
-                              body: "Only \(left) left on \(disk.name). Clear caches and build output that come back on their own.",
+                              body: "Only \(left) left on \(disk.name). Review caches and build files you can remove.",
                               action: .freeUp, button: "Free Up"))
         }
         if let memory, memory.pressure >= 50 {
             all.append(Advice(title: "Memory is under pressure",
-                              body: "Apps are competing for memory at \(memory.pressure) %. Quit the ones you are not using.",
+                              body: "Check which apps use the most memory before quitting any.",
                               action: .memory, button: "Top Apps"))
         }
         if let insecure {
             if insecure > 0 {
                 all.append(Advice(title: "\(insecure) security check\(insecure == 1 ? " needs" : "s need") attention",
-                                  body: "The Health tab shows each one and fixes it.",
+                                  body: "Review the findings and choose which ones to address.",
                                   action: .security, button: "Review"))
             }
         } else {
             all.append(Advice(title: "Not every security check could be read",
-                              body: "The Health tab shows what stays unconfirmed.",
+                              body: "Review the unread checks or refresh to try again.",
                               action: .security, button: "Review"))
         }
         if let sensors, sensors.cpuTemp >= 90 {
@@ -52,7 +69,7 @@ extension Vitals {
         if let battery, battery.needsService {
             all.append(Advice(title: "Your battery needs service",
                               body: "It holds \(battery.capacity.map { "\($0) %" } ?? "less") of what it held new.",
-                              action: .battery, button: "Battery Settings"))
+                              action: .battery, button: "View Battery"))
         }
         return all
     }

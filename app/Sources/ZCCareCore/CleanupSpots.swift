@@ -70,6 +70,7 @@ public struct TrashBin: Sendable, Equatable, Identifiable {
     public var url: URL
     public var size: Int64
 
+    public var files: [LargeFile] = []
     public var id: String { url.path }
 }
 
@@ -96,6 +97,9 @@ public enum TrashBins {
             for entry in entries {
                 let walk = DiskWalk.measure(entry.path)
                 bin.size += walk.allocated
+                if entry.lastPathComponent != ".DS_Store" {
+                    bin.files.append(LargeFile(url: entry, size: walk.allocated))
+                }
                 complete = complete && walk.complete
             }
             return bin

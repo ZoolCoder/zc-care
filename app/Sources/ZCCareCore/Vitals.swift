@@ -444,6 +444,13 @@ public struct SpeedTest: Sendable, Equatable {
     public var up: Double
     public var latency: Double?
 
+    public static func measure(using runner: any Runner) async -> SpeedTest? {
+        guard !Task.isCancelled,
+              let result = try? await runner.run("/usr/bin/networkQuality", ["-c"], env: [:]),
+              !Task.isCancelled, result.exited, result.status == 0 else { return nil }
+        return parse(result.stdout)
+    }
+
     public static func parse(_ data: Data) -> SpeedTest? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let down = (obj["dl_throughput"] as? NSNumber)?.doubleValue,

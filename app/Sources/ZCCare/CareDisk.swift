@@ -89,7 +89,7 @@ struct StartupDiskView: View {
             GeometryReader { geo in
                 HStack(spacing: 2) {
                     ForEach(Array(space.volumes.enumerated()), id: \.element.id) { i, volume in
-                        Rectangle().fill(Sunburst.color(i, depth: 0))
+                        Rectangle().fill(Color(hue: (Double(i) * 0.13 + 0.78).truncatingRemainder(dividingBy: 1), saturation: 0.65, brightness: 0.95))
                             .frame(width: max(2, geo.size.width * CGFloat(volume.used) / CGFloat(max(space.size, 1))))
                             .help("\(volume.name): \(Store.bytes(volume.used))")
                     }

@@ -2,272 +2,435 @@ import AppKit
 import SwiftUI
 import ZCCareCore
 
-// MARK: Space Lens
-
-/// The home folder as rings: each ring a level down, each arc a folder's
-/// share of its parent. Clicking an arc goes into it.
 struct SpaceLensView: View {
     @Bindable var care: Care
-    @State private var focus: String?
-    @State private var hover: SpaceNode?
-    @State private var part = Part.home
-
-    enum Part: String, CaseIterable { case home = "Home Folder", disk = "Startup Disk" }
+    private var lens: LensBrowser { care.lens }
+    @State private var hover: String?
+    @State private var searching = false
+    @FocusState private var searchFocus: Bool
+    @State private var growth = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         VStack(spacing: 0) {
-            CareHeader(module: .spaceLens, subtitle: subtitle, busy: care.scanningSpace,
-                   action: (care.space == nil ? "Scan" : "Rescan", { Task { await care.scanSpace() } }),
-                   stop: care.stopSpaceScan)
-            Picker("Show", selection: $part) {
-                ForEach(Part.allCases, id: \.self) { Text($0.rawValue) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 28)
-            .padding(.bottom, 12)
-            if part == .disk {
+            header
+            if lens.reviewing || lens.receipt != nil {
+                LensReview(care: care)
+                    .transition(reduced ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
+            } else if lens.diskDetails {
                 StartupDiskView(care: care)
-            } else if let root = care.space?.root {
-                let node = focus.flatMap(root.find) ?? root
-                HStack(alignment: .top, spacing: 24) {
-                    Sunburst(node: node, hover: $hover) { focus = $0.path }
-                        .frame(minWidth: 240, idealWidth: 420, maxWidth: 420)
-                        .aspectRatio(1, contentMode: .fit)
-                        .overlay {
-                            VStack(spacing: 4) {
-                                Text((hover ?? node).name).font(.headline).lineLimit(1)
-                                Text(Store.bytes((hover ?? node).size)).font(.title2.weight(.bold))
-                                if let frees = (hover ?? node).freesAtLeast {
-                                    Text("frees \(Store.bytes(frees))+").font(.caption).foregroundStyle(.secondary)
-                                }
-                                if node.path != root.path {
-                                    Button("Back") { focus = (node.path as NSString).deletingLastPathComponent }
-                                        .controlSize(.small)
-                                }
-                            }
-                            .frame(width: 130)
-                        }
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(node.path == root.path ? "Home" : (node.path as NSString).abbreviatingWithTildeInPath)
-                            .font(.caption).foregroundStyle(.secondary)
-                            .lineLimit(1).truncationMode(.middle).padding(.bottom, 6)
-                        growers(node)
-                        ForEach(Array(node.children.enumerated()), id: \.element.id) { i, child in
-                            Button { if !child.children.isEmpty { focus = child.path } } label: {
-                                HStack {
-                                    Circle().fill(Sunburst.color(i, depth: 0)).frame(width: 9, height: 9)
-                                    Text(child.name).lineLimit(1)
-                                    if child.unread == true {
-                                        Image(systemName: "exclamationmark.circle").font(.caption).foregroundStyle(.secondary)
-                                            .help("Some folders inside could not be read: it holds at least this much.")
-                                    }
-                                    if let grew = care.space?.growth(of: child.path), grew >= SpaceScan.noticeable {
-                                        Text("+" + Store.bytes(grew)).font(.caption).foregroundStyle(Theme.warning)
-                                    }
-                                    Spacer()
-                                    if let frees = child.freesAtLeast {
-                                        Text("frees \(Store.bytes(frees))+").font(.caption).foregroundStyle(.tertiary)
-                                            .help("Part of it shares disk blocks with clones, inside it or elsewhere: "
-                                                + "deleting it frees at least \(Store.bytes(frees)). A clone is not a backup.")
-                                    }
-                                    Text(Store.bytes(child.size)).monospacedDigit().foregroundStyle(.secondary)
-                                    // Only folders measured further down open.
-                                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.tertiary).opacity(child.children.isEmpty ? 0 : 1)
-                                    Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: child.path)]) } label: {
-                                        Image(systemName: "magnifyingglass").accessibilityLabel("Show in Finder")
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("Show in Finder")
-                                    if SpaceLens.canTrash(child.path, home: NSHomeDirectory()) {
-                                        Button { trash(child) } label: {
-                                            Image(systemName: "trash").accessibilityLabel(removalVerb(care.store))
-                                        }
-                                        .buttonStyle(.plain)
-                                        .help(removalVerb(care.store))
-                                        .gatedOnBusy(care.store)
-                                    }
-                                }
-                                .padding(.vertical, 5)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .help(child.children.isEmpty ? child.name : "Open \(child.name)")
-                            .contextMenu {
-                                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: child.path)]) }
-                                if SpaceLens.canTrash(child.path, home: NSHomeDirectory()) {
-                                    Divider()
-                                    Button(removalVerb(care.store) + "…") { trash(child) }
-                                        .gatedOnBusy(care.store)
-                                }
-                            }
-                        }
-                        Text("Use a folder's trash button to \(care.store.deletesPermanently ? "delete" : "move") it\(care.store.deletesPermanently ? "" : " to the Trash"). Your home folder's own folders, hidden ones, the Library and synced folders stay.")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 10)
-                    }
-                    .font(.callout)
-                    .frame(maxWidth: .infinity)
-                }
-                .padding(.horizontal, 28)
+            } else if care.scanningSpace && lens.opening == nil {
+                scanning
+            } else if let page = lens.current {
+                explorer(page)
             } else {
-                VStack(spacing: 14) {
-                    Spacer()
-                    GlassIcon(.spaceLens, size: 138)
-                    Text(care.scanningSpace ? "Measuring your home folder…" : "See what fills your home folder")
-                        .font(.title2.weight(.bold))
-                    Text("Space Lens reads every folder; it takes a few minutes, and the result is kept.")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity)
+                Spacer()
+                GlassIcon(.introSpaceLens, size: 174)
+                Text("Choose a location to explore").font(.title2.bold())
+                LensTarget(care: care).padding()
+                Button("Scan") { Task { await care.scanSpace() } }.keyboardShortcut(.defaultAction)
+                Spacer()
             }
         }
-        .onAppear(perform: takeDiskRequest)
+        .padding(.horizontal, 17).padding(.bottom, 13)
+        .foregroundStyle(.white)
+        .animation(reduced ? nil : .smooth(duration: 0.24), value: care.scanningSpace)
+        .onAppear {
+            if lens.current == nil, let scan = care.space, !care.scanningSpace {
+                lens.accept(SpacePage(saved: scan.root), newRoot: true)
+            }
+            searching = !lens.query.isEmpty
+            takeDiskRequest()
+        }
         .onChange(of: care.showStartupDisk) { takeDiskRequest() }
+        .onChange(of: care.scanningSpace) { if care.scanningSpace { hover = nil } }
+        .onChange(of: lens.history.current) { hover = nil; searching = !lens.query.isEmpty }
+        .animation(reduced ? nil : .smooth(duration: 0.24), value: lens.reviewing || lens.receipt != nil)
+        .onChange(of: lens.reviewing) { hover = nil }
+        .alert("Space Lens", isPresented: Binding(get: { lens.selectionError != nil }, set: {
+            if !$0 { lens.selectionError = nil }
+        })) { Button("OK") { lens.selectionError = nil } } message: { Text(lens.selectionError ?? "") }
     }
 
     private func takeDiskRequest() {
-        guard care.showStartupDisk else { return }
-        care.showStartupDisk = false
-        part = .disk
+        if care.showStartupDisk { lens.diskDetails = true; care.showStartupDisk = false }
     }
 
-    /// What grew most since the previous scan inside this folder, each with
-    /// the module that cleans that kind of folder, where one does.
-    @ViewBuilder private func growers(_ node: SpaceNode) -> some View {
-        let grown = care.space?.growers(under: node.path) ?? []
-        if !grown.isEmpty, let since = care.space?.previousAt {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Grew since \(since.formatted(date: .abbreviated, time: .omitted))")
-                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                ForEach(grown) { grower in
-                    HStack {
-                        Text((grower.path as NSString).abbreviatingWithTildeInPath)
-                            .lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Text("+" + Store.bytes(grower.grew)).monospacedDigit().foregroundStyle(Theme.warning)
-                        if let module = SpaceDestination.of(grower.path, home: NSHomeDirectory()).map(Self.module) {
-                            Button(module.rawValue) { care.open(module) }
-                                .buttonStyle(.zcLink).font(.caption)
-                                .help("Open \(module.rawValue) to clean it up")
+    private var header: some View {
+        ZStack {
+            Text("Space Lens").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            HStack(spacing: 16) {
+                if lens.diskDetails {
+                    Button { lens.diskDetails = false } label: { Label("Back to Map", systemImage: "chevron.left") }
+                } else if let path = lens.opening {
+                    ProgressView().controlSize(.small)
+                    Text("Opening \(lens.name(path))…").lineLimit(1).truncationMode(.middle).frame(maxWidth: 205, alignment: .leading)
+                    Spacer()
+                    Button("Cancel") { care.stopSpaceScan() }.keyboardShortcut(.cancelAction)
+                } else if !care.scanningSpace && !lens.reviewing && lens.receipt == nil {
+                    Button {
+                        lens.target = lens.root
+                        care.entered.remove(.spaceLens)
+                    } label: { Label("Start Over", systemImage: "arrow.uturn.backward.circle") }
+                    Spacer()
+                    Button("Disk Details") { lens.diskDetails = true }
+                    if lens.current != nil {
+                        Button { lens.target = lens.root; Task { await care.scanSpace() } } label: {
+                            Label("Rescan", systemImage: "arrow.clockwise")
+                        }.keyboardShortcut("r")
+                    }
+                }
+                if lens.diskDetails { Spacer() }
+            }.buttonStyle(.plain).foregroundStyle(.white.opacity(0.84))
+        }.frame(height: 50)
+    }
+
+    private var scanning: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            ZStack {
+                ScanOrbit(tint: .purple).frame(width: 255, height: 255)
+                GlassIcon(.introSpaceLens, size: 223)
+            }
+            Text("Mapping your storage…").font(.system(size: 33, weight: .regular)).padding(.top, 16)
+            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                let status = lens.progress.status
+                let path = status.path.isEmpty ? lens.reading ?? "" : status.path
+                Text(status.waiting ? "Waiting for folders to respond…" : (path as NSString).abbreviatingWithTildeInPath)
+                    .lineLimit(1).truncationMode(.middle).foregroundStyle(.white.opacity(0.76))
+            }.frame(maxWidth: 540)
+            Spacer()
+            Button("Stop") { care.stopSpaceScan() }.keyboardShortcut(.cancelAction).padding(.bottom, 24)
+        }.frame(maxWidth: .infinity)
+    }
+
+    private func explorer(_ page: SpacePage) -> some View {
+        let rows = page.matching(lens.query, byName: lens.byName)
+        let bubbles: [LensBubble]
+        if let group = lens.remainder {
+            var visible = rows.prefix(SpaceRemainder.featuredCount).map(LensBubble.item)
+            let index = visible.firstIndex { $0.size < group.size } ?? visible.endIndex
+            visible.insert(.others(group), at: index)
+            bubbles = visible
+        } else {
+            let ranked = lens.byName ? rows.sorted { $0.size > $1.size } : rows
+            bubbles = ranked.prefix(12).map(LensBubble.item)
+        }
+        return GeometryReader { proxy in
+            let width = min(440, max(310, proxy.size.width * 0.36))
+            VStack(spacing: 13) {
+                pathBar
+                HStack(spacing: 16) {
+                    panel(page, rows: rows).frame(width: width)
+                    LensMap(bubbles: bubbles, focus: lens.focus, hover: $hover,
+                            selected: Set(lens.selection.checked.keys), canPick: lens.canPick, toggle: lens.toggle,
+                            activePath: page.folder.path, select: select, open: open, toggleOthers: toggleOthers)
+                        .overlay {
+                            if rows.isEmpty {
+                                VStack(spacing: 12) {
+                                    GlassIcon(.spaceLens, size: 86)
+                                    Text(!lens.query.isEmpty ? "No matches" : page.folder.unread == true ? "Limited access" : "No items to show")
+                                        .font(.headline)
+                                    if !lens.query.isEmpty { Button("Clear Search") { lens.query = "" } }
+                                    else { Button("Show in Finder") { reveal(page.folder) } }
+                                }
+                            }
+                        }
+                }.frame(maxHeight: .infinity)
+                footer(page, width: width)
+            }.disabled(lens.opening != nil)
+        }
+    }
+
+    private var pathBar: some View {
+        return HStack(spacing: 7) {
+            Button { lens.back() } label: { Image(systemName: "chevron.left").frame(width: 24, height: 24) }
+                .accessibilityLabel("Back").keyboardShortcut("[").disabled(lens.history.back.isEmpty)
+            Button { lens.forward() } label: { Image(systemName: "chevron.right").frame(width: 24, height: 24) }
+                .accessibilityLabel("Forward").keyboardShortcut("]").disabled(lens.history.forward.isEmpty)
+            Button { lens.up() } label: { Image(systemName: "chevron.up").frame(width: 24, height: 24) }
+                .accessibilityLabel("Enclosing Folder").help("Enclosing Folder (⌘↑)")
+                .keyboardShortcut(.upArrow, modifiers: .command).disabled(lens.history.current == lens.root)
+            ScrollViewReader { reader in
+                GeometryReader { area in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 9) {
+                            ForEach(lens.crumbs, id: \.self) { path in
+                                if path != lens.root { Image(systemName: "chevron.right").font(.caption2).opacity(0.6) }
+                                Button { _ = lens.revisit(path) } label: {
+                                    HStack(spacing: 5) {
+                                        if let folder = lens.folder(at: path) { LensIcon(node: folder, size: 17) }
+                                        Text(lens.name(path)).lineLimit(1).truncationMode(.middle)
+                                    }.fixedSize(horizontal: true, vertical: false)
+                                }.opacity(path == lens.history.current ? 1 : 0.75).id(path)
+                            }
+                        }.frame(minWidth: area.size.width, minHeight: 28)
+                    }
+                    .defaultScrollAnchor(.center)
+                    .onChange(of: lens.history.current) { _, path in
+                        withAnimation(reduced ? nil : .smooth(duration: 0.25)) { reader.scrollTo(path, anchor: .trailing) }
+                    }
+                }.frame(height: 28)
+            }
+            if searching {
+                TextField("Search this folder", text: Binding(get: { lens.query }, set: {
+                    lens.query = $0; lens.focus = nil; hover = nil
+                })).focused($searchFocus)
+                    .textFieldStyle(.roundedBorder).frame(width: 170)
+                    .task {
+                        await Task.yield()
+                        if !Task.isCancelled { searchFocus = true }
+                    }
+                    .onSubmit {
+                        let matches = lens.current?.matching(lens.query, byName: lens.byName) ?? []
+                        if matches.count == 1, let match = matches.first { open(match) }
+                    }
+                    .onExitCommand { lens.query = ""; searching = false }
+            }
+            Button { searching.toggle(); if !searching { lens.query = "" } } label: {
+                Image(systemName: searching ? "xmark.circle.fill" : "magnifyingglass").frame(width: 26, height: 26)
+            }.accessibilityLabel(searching ? "Close Search" : "Search").keyboardShortcut("f")
+            Menu {
+                Button("Size") { lens.byName = false }
+                Button("Name") { lens.byName = true }
+            } label: { Image(systemName: "arrow.up.arrow.down") }
+                .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Sort by")
+        }.buttonStyle(.plain).font(.system(size: 13, weight: .medium))
+        .padding(.horizontal, 14).frame(height: 46)
+        .background(GlassSurface(tint: .purple, radius: 14))
+    }
+
+    private func panel(_ page: SpacePage, rows: [SpaceNode]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                LensIcon(node: page.folder, size: 39)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(lens.name(page.folder.path))
+                        .font(.system(size: 17, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                    Text("\(page.folder.unread == true ? "≥ " : "")\(Store.bytes(page.folder.size))  ·  \(Store.counted(page.items.count, "item"))")
+                        .font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.78))
+                }
+                Spacer(minLength: 0)
+                Button { reveal(page.folder) } label: { Image(systemName: "folder.badge.magnifyingglass") }
+                    .help("Show current folder in Finder").accessibilityLabel("Show current folder in Finder")
+            }.padding(.horizontal, 10).padding(.top, 8)
+            HStack {
+                if !lens.selection.checked.isEmpty {
+                    Button("Deselect All") { lens.selection = SpaceSelection() }
+                } else if lens.browseOnly {
+                    Label("Browse only", systemImage: "eye")
+                } else {
+                    Text("Select files and folders")
+                }
+                Spacer()
+                if lens.root == NSHomeDirectory(), care.space?.previousAt != nil {
+                    Button("Growth") { growth.toggle() }
+                        .popover(isPresented: $growth) { growthList(page.folder) }
+                }
+                if page.folder.unread == true {
+                    Label("Partial sizes", systemImage: "exclamationmark.triangle")
+                        .labelStyle(.titleAndIcon).foregroundStyle(.yellow)
+                        .help("Some items couldn’t be read or didn’t respond. ≥ shows the minimum size.")
+                        .accessibilityLabel("Partial sizes. Some items could not be read.")
+                }
+            }.font(.callout).padding(.horizontal, 11).foregroundStyle(.white.opacity(0.82))
+            if page.overview {
+                Text("Saved overview · Rescan to see every item").font(.caption).padding(.horizontal, 10)
+            }
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        if let group = lens.remainder {
+                            ForEach(rows.prefix(SpaceRemainder.featuredCount)) { item in row(item, page: page).id(item.id) }
+                            disclosure(group).id(LensBubble.groupID)
+                            if lens.expanded {
+                                ForEach(group.items) { item in row(item, page: page).id(item.id) }
+                            }
+                        } else {
+                            ForEach(rows) { item in row(item, page: page).id(item.id) }
                         }
                     }
                 }
-            }
-            .padding(.bottom, 10)
-        }
-    }
-
-    private func trash(_ node: SpaceNode) {
-        Task { await care.trash(LargeFile(url: URL(fileURLWithPath: node.path), size: node.size), within: NSHomeDirectory()) }
-    }
-
-    private static func module(_ destination: SpaceDestination) -> Care.Module {
-        switch destination {
-        case .clutter: .clutter
-        case .developer: .developer
-        case .cloud: .cloud
-        }
-    }
-
-    private var subtitle: String {
-        guard let space = care.space else { return "Folders by size, three levels down" }
-        return "\(Store.bytes(space.root.size)) in your home folder, measured " + relativeDate(space.scannedAt)
-    }
-}
-
-struct Sunburst: View {
-    let node: SpaceNode
-    @Binding var hover: SpaceNode?
-    let open: (SpaceNode) -> Void
-
-    private struct Arc: Identifiable {
-        var node: SpaceNode
-        var start: Double
-        var end: Double
-        var depth: Int
-        var color: Color
-        var id: String { node.path }
-    }
-
-    static func color(_ i: Int, depth: Int) -> Color {
-        Color(hue: (Double(i) * 0.13 + 0.78).truncatingRemainder(dividingBy: 1), saturation: 0.65 - Double(depth) * 0.12,
-              brightness: 0.95 - Double(depth) * 0.08)
-    }
-
-    private var arcs: [Arc] {
-        var out: [Arc] = []
-        func walk(_ n: SpaceNode, from start: Double, span: Double, depth: Int, hue: Int?) {
-            guard depth < 3, n.size > 0 else { return }
-            var at = start
-            for (i, child) in n.children.enumerated() {
-                let share = span * Double(child.size) / Double(n.size)
-                let h = hue ?? i
-                out.append(Arc(node: child, start: at, end: at + share, depth: depth, color: Self.color(h, depth: depth)))
-                walk(child, from: at, span: share, depth: depth + 1, hue: h)
-                at += share
-            }
-        }
-        walk(node, from: 0, span: 1, depth: 0, hue: nil)
-        return out
-    }
-
-    var body: some View {
-        let arcs = arcs
-        GeometryReader { geo in
-            ZStack {
-                ForEach(arcs) { arc in
-                    Ring(start: arc.start, end: arc.end, inner: 0.34 + Double(arc.depth) * 0.22, outer: 0.34 + Double(arc.depth + 1) * 0.22 - 0.01)
-                        .fill(arc.color.opacity(hover?.path == arc.node.path ? 1 : 0.82))
+                .id(page.folder.path + lens.query)
+                .onAppear { if let path = lens.focus { reader.scrollTo(path) } }
+                .onChange(of: lens.expanded) { _, expanded in
+                    guard lens.remainder != nil else { return }
+                    withAnimation(reduced ? nil : .smooth(duration: 0.24)) {
+                        reader.scrollTo(LensBubble.groupID, anchor: expanded ? .top : .bottom)
+                    }
+                }
+                .onChange(of: lens.focus) { _, path in
+                    if let path { withAnimation(reduced ? nil : .smooth(duration: 0.22)) { reader.scrollTo(path) } }
                 }
             }
-            // Hover and taps test each frame, not each ring, so the arc
-            // under the pointer comes from its angle and distance instead.
+        }.buttonStyle(.plain).padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(GlassSurface(tint: .purple, radius: 18))
+    }
+
+    private func toggleOthers() {
+        guard lens.remainder != nil else { return }
+        lens.focus = nil
+        withAnimation(reduced ? nil : .smooth(duration: 0.22)) { lens.expanded.toggle() }
+    }
+
+    private func disclosure(_ group: SpaceRemainder) -> some View {
+        let active = hover == LensBubble.groupID
+        return Button(action: toggleOthers) {
+            HStack(spacing: 9) {
+                Image(systemName: "square.stack.3d.up.fill").symbolRenderingMode(.hierarchical)
+                    .font(.system(size: 20)).frame(width: 29)
+                Text("Other Items").font(.system(size: 13, weight: .medium))
+                Text("\(group.items.count)").foregroundStyle(.secondary).font(.caption)
+                Spacer(minLength: 0)
+                Text(LensBubble.others(group).amount).font(.system(size: 12, weight: .medium).monospacedDigit())
+                Image(systemName: "chevron.right").font(.caption.bold()).frame(width: 19)
+                    .rotationEffect(.degrees(lens.expanded ? 90 : 0))
+            }.padding(.horizontal, 9).frame(height: 43).contentShape(Rectangle())
+        }
+        .background(.white.opacity(active ? 0.155 : 0.04), in: RoundedRectangle(cornerRadius: 9))
+        .onHover { inside in
+            if inside { hover = LensBubble.groupID } else if active { hover = nil }
+        }
+        .accessibilityLabel(lens.expanded ? "Collapse Other Items" : "Expand Other Items")
+        .accessibilityValue("\(group.items.count) items, \(LensBubble.others(group).amount)")
+    }
+
+    private func row(_ item: SpaceNode, page: SpacePage) -> some View {
+        let file = page.files.contains(item.path)
+        let checked = lens.selection.checked[item.path] != nil
+        let active = (hover ?? lens.focus) == item.path
+        return HStack(spacing: 8) {
+            if checked || lens.canPick(item) {
+                Toggle(item.name, isOn: Binding(get: { checked }, set: { _ in lens.toggle(item) }))
+                    .toggleStyle(.checkbox).labelsHidden().tint(.purple)
+                    .accessibilityLabel("Select \(item.name)")
+            } else if !lens.browseOnly {
+                Image(systemName: "info.circle").foregroundStyle(.white.opacity(0.65))
+                    .help("Explore only. Use Show in Finder to inspect this item.")
+                    .accessibilityLabel("Explore only")
+            }
+            HStack(spacing: 9) {
+                LensIcon(node: item, size: 29)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.name).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    if let growth = care.space?.growth(of: item.path), growth >= SpaceScan.noticeable {
+                        Text("+\(Store.bytes(growth))").font(.caption2).foregroundStyle(Theme.warning)
+                    }
+                }
+                Spacer(minLength: 1)
+                Text((item.unread == true ? "≥ " : "") + Store.bytes(item.size))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit()).fixedSize().foregroundStyle(.white.opacity(0.8))
+            }
             .contentShape(Rectangle())
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let at): hover = Self.arc(at: at, in: geo.size, of: arcs)?.node
-                case .ended: hover = nil
+            .onTapGesture(count: 2) { open(item) }
+            .onTapGesture { select(item) }
+            .accessibilityElement(children: .combine)
+            .accessibilityAction { open(item) }
+            Button { open(item) } label: {
+                Image(systemName: file ? "magnifyingglass" : "chevron.right").font(.caption.bold()).frame(width: 19, height: 30)
+            }.accessibilityLabel(file ? "Reveal \(item.name) in Finder" : "Open \(item.name)")
+        }.padding(.horizontal, 9).frame(height: 43)
+        .background(.white.opacity(active ? 0.155 : checked ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 9))
+        .animation(reduced ? nil : .smooth(duration: 0.14), value: active)
+        .onHover { inside in if inside { hover = item.path } else if hover == item.path { hover = nil } }
+        .contextMenu {
+            if !file { Button("Open Folder") { open(item) } }
+            Button("Show in Finder") { reveal(item) }
+            if checked || lens.canPick(item) {
+                Button(checked ? "Deselect" : "Select for Review") { lens.toggle(item) }
+
+            }
+        }
+        .help(item.path + (item.freesAtLeast.map { "\nShared blocks. At least \(Store.bytes($0)) exclusive." } ?? ""))
+    }
+
+    private func footer(_ page: SpacePage, width: CGFloat) -> some View {
+        let selected = lens.selection.checked.values
+        let amount = lens.selection.total
+        let focus = hover ?? lens.focus
+        let item = focus.flatMap { path in page.items.first { $0.path == path } }
+        return HStack(spacing: 16) {
+            VStack(spacing: 7) {
+                if let disk = care.monitor.vitals.disk, disk.total > 0 {
+                    let used = max(0, disk.total - disk.available)
+                    HStack {
+                        Text(disk.name).lineLimit(1)
+                        Spacer()
+                        Text("\(Store.bytes(used)) of \(Store.bytes(disk.total)) used").foregroundStyle(.white.opacity(0.8))
+                    }.font(.system(size: 12, weight: .semibold))
+                    ProgressView(value: min(1, Double(used) / Double(disk.total)))
+                        .tint(.white.opacity(0.9)).accessibilityLabel("Startup disk usage")
+                } else {
+                    Text("Double-click a folder to explore").font(.callout)
+                }
+            }.frame(width: width)
+            Spacer(minLength: 0)
+            if selected.isEmpty, hover == LensBubble.groupID, let group = lens.remainder {
+                Text("\(Store.counted(group.items.count, "item"))  ·  \(LensBubble.others(group).amount)").font(.callout)
+            } else if selected.isEmpty, let item {
+                VStack(spacing: 3) {
+                    Text(item.name).lineLimit(1).truncationMode(.middle)
+                    Text(item.freesAtLeast.map { "\(Store.bytes(item.size)) · ≥ \(Store.bytes($0)) exclusive" }
+                         ?? Store.bytes(item.size)).foregroundStyle(.white.opacity(0.78))
+                }.font(.callout)
+            } else if selected.isEmpty && lens.browseOnly {
+                Text("Double-click a folder to explore").font(.callout).foregroundStyle(.white.opacity(0.8))
+            } else {
+                Text(selected.isEmpty ? "No items selected" : "\(Store.counted(selected.count, "item")) selected  ·  \(Store.bytes(amount))")
+                    .lineLimit(1).minimumScaleFactor(0.75).font(.system(size: 13, weight: .medium))
+            }
+            Spacer(minLength: 0)
+            if !selected.isEmpty {
+                Button("Review Selection") { lens.selection.review() }
+                    .buttonStyle(AuroraAction(compact: true))
+            } else if let focus = lens.focus, let target = page.items.first(where: { $0.path == focus }) {
+                Button("Show in Finder") { reveal(target) }
+            } else if lens.browseOnly {
+                Button("Show in Finder") { reveal(page.folder) }
+            } else {
+                Button("Review Selection") {}.disabled(true)
+            }
+        }.frame(height: 45)
+    }
+
+    private func select(_ item: SpaceNode) {
+        if lens.current?.remainder?.items.contains(where: { $0.path == item.path }) == true { lens.expanded = true }
+        lens.focus = item.path
+    }
+
+    private func open(_ item: SpaceNode) {
+        if lens.current?.files.contains(item.path) == true { reveal(item); return }
+        select(item)
+        Task { await care.scanSpace(opening: item.path) }
+    }
+
+    private func reveal(_ item: SpaceNode) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
+    }
+
+    private func growthList(_ node: SpaceNode) -> some View {
+        let growers = care.space?.growers(under: node.path) ?? []
+        return VStack(alignment: .leading, spacing: 14) {
+            if let since = care.space?.previousAt {
+                Text("Growth since \(since.formatted(date: .abbreviated, time: .omitted))").font(.headline)
+            }
+            if growers.isEmpty { Text("No large increases in the saved overview.") }
+            ForEach(growers) { grower in
+                HStack {
+                    Text((grower.path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Text("+\(Store.bytes(grower.grew))").monospacedDigit()
+                    if let destination = SpaceDestination.of(grower.path, home: NSHomeDirectory()) {
+                        let module: Care.Module = switch destination {
+                        case .cloud: .cloud
+                        case .developer: .developer
+                        case .clutter: .clutter
+                        }
+                        Button(module.rawValue) { growth = false; care.open(module) }
+                    }
                 }
             }
-            .gesture(SpatialTapGesture().onEnded { tap in
-                if let arc = Self.arc(at: tap.location, in: geo.size, of: arcs), !arc.node.children.isEmpty { open(arc.node) }
-            })
-        }
-        .animation(.easeOut(duration: 0.25), value: node.path)
-    }
-
-    private static func arc(at point: CGPoint, in size: CGSize, of arcs: [Arc]) -> Arc? {
-        let dx = point.x - size.width / 2, dy = point.y - size.height / 2
-        let reach = (dx * dx + dy * dy).squareRoot() / (min(size.width, size.height) / 2)
-        guard reach >= 0.34 else { return nil }
-        let depth = Int((reach - 0.34) / 0.22)
-        var turn = (atan2(dy, dx) + .pi / 2) / (2 * .pi)
-        if turn < 0 { turn += 1 }
-        return arcs.first { $0.depth == depth && turn >= $0.start && turn < $0.end }
-    }
-}
-
-/// A slice of a ring, as fractions of a turn and of the view's half width.
-private struct Ring: Shape {
-    var start: Double
-    var end: Double
-    var inner: Double
-    var outer: Double
-
-    func path(in rect: CGRect) -> Path {
-        let c = CGPoint(x: rect.midX, y: rect.midY)
-        let r = min(rect.width, rect.height) / 2
-        let a0 = Angle.degrees(start * 360 - 90), a1 = Angle.degrees(max(end - 0.002, start) * 360 - 90)
-        var p = Path()
-        p.addArc(center: c, radius: r * outer, startAngle: a0, endAngle: a1, clockwise: false)
-        p.addArc(center: c, radius: r * inner, startAngle: a1, endAngle: a0, clockwise: true)
-        p.closeSubpath()
-        return p
+        }.padding(20).frame(width: 425)
     }
 }

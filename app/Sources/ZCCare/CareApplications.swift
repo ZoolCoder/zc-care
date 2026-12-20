@@ -16,6 +16,7 @@ struct ApplicationsView: View {
     enum Filter: String, CaseIterable { case all = "All", updates = "Updates", undeclared = "Not in Brewfile", unused = "Unused", intel = "Intel Only", leftovers = "Leftovers" }
 
     private var subtitle: String {
+        if care.loadingApps { return care.appScanStatus }
         let apps = "\(Store.counted(care.apps.count, "app")) · \(Store.bytes(total))"
         let updates = care.smartPackages.map { Store.counted($0.count, "package update") }
         return apps + " · " + (updates ?? "Package updates not checked")

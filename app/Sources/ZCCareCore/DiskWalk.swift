@@ -283,6 +283,29 @@ extension DiskWalk {
         /// Folders holding something that could not be read, and every
         /// folder above them: their sizes are at least what they show.
         public var unread: Set<String>
+        /// Optional file detail for the requested levels only. These bytes already count toward sizes.
+        public var files: [String: Int64] = [:]
+    }
+
+    // The unified root already exposes the Data volume via firmlinks.
+    // Never descend into its second view, external disks or device nodes.
+    static func inStartupTree(_ path: String) -> Bool {
+        !["/System/Volumes", "/Volumes", "/dev"].contains { path == $0 || path.hasPrefix($0 + "/") }
+    }
+
+    // getattrlistbulk returns the backing directory's ID at these boundaries.
+    // Use the visible ID only at OS-declared firmlinks. open still verifies
+    // both device and inode and refuses symlinks.
+    private static let firmlinks: Set<String> = {
+        let table = (try? String(contentsOfFile: "/usr/share/firmlinks", encoding: .utf8)) ?? ""
+        return Set(table.split(separator: "\n").compactMap { $0.split(separator: "\t").first.map(String.init) })
+    }()
+
+    static func startupInode(_ path: String, listed: UInt64, device: dev_t) -> UInt64 {
+        guard firmlinks.contains(path) else { return listed }
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_dev == device, info.st_mode & S_IFMT == S_IFDIR else { return listed }
+        return info.st_ino
     }
 
     /// Measures the folders down to `depth` below `root` on `width` threads
@@ -296,13 +319,23 @@ extension DiskWalk {
     /// the first by path of the folders it appears in: then which thread met
     /// it first does not move it from one folder to another between scans.
     /// Only files with more than one name are remembered for that.
-    public static func folderSizes(_ root: String, depth: Int, skipping skipped: [String] = [], width: Int) -> FolderSizes? {
+    public static func folderSizes(_ root: String, depth: Int, skipping skipped: [String] = [], width: Int,
+                                   includeFiles: Bool = false, startup: Bool = false, stallLimit: TimeInterval? = nil,
+                                   visiting: (@Sendable (String) -> Void)? = nil) -> FolderSizes? {
         var info = stat()
         guard lstat(root, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
         let device = info.st_dev
         let frontier = Frontier(Job(path: root, inode: info.st_ino, depth: 0, shown: root))
-        let tallies = parallelMap(Array(0..<max(width, 1)), width: width) { _ in
-            var tally = Tally(device: device, depth: depth, skipped: skipped)
+        var template = Tally(device: device, depth: depth, skipped: skipped)
+        template.includeFiles = includeFiles
+        template.startup = startup
+        template.visiting = visiting
+        if let stallLimit {
+            guard let measured = frontier.map(template, width: width, stallLimit: stallLimit) else { return nil }
+            return merged([measured], root: root)
+        }
+        let tallies = parallelMap(Array(0..<max(width, 1)), width: width) { [template] _ in
+            var tally = template
             tally.run(frontier)
             return tally
         }
@@ -316,21 +349,24 @@ extension DiskWalk {
     /// each folder holding all below it.
     private static func merged(_ tallies: [Tally], root: String) -> FolderSizes {
         var own: [String: Int64] = [:]
+        var files: [String: Int64] = [:]
         var ownUnshared: [String: Int64] = [:]
         var unreadHere: Set<String> = []
         var links: [UInt64: Linked] = [:]
         for tally in tallies {
+            files.merge(tally.files, uniquingKeysWith: +)
             own.merge(tally.sizes, uniquingKeysWith: +)
             ownUnshared.merge(tally.owned, uniquingKeysWith: +)
             unreadHere.formUnion(tally.unread)
             links.merge(tally.links) { $0.folder <= $1.folder ? $0 : $1 }
         }
         for linked in links.values {
+            if let name = linked.path { files[name] = linked.bytes }
             own[linked.folder, default: 0] += linked.bytes
             ownUnshared[linked.folder, default: 0] += linked.owned
         }
         return FolderSizes(sizes: rolledUp(own, root: root), owned: rolledUp(ownUnshared, root: root),
-                           unread: Set(unreadHere.flatMap { lineage($0, root: root) }))
+                           unread: Set(unreadHere.flatMap { lineage($0, root: root) }), files: files)
     }
 
     /// Each folder's bytes plus those of every folder below it.
@@ -363,6 +399,7 @@ extension DiskWalk {
     }
 
     private struct Linked {
+        var path: String?
         var folder: String
         var bytes: Int64
         var owned: Int64
@@ -385,13 +422,56 @@ extension DiskWalk {
             return cancelled
         }
 
-        func next() -> Job? {
+        // A provider may block inside open(2) even after cancellation. Publish
+        // completed directories under the frontier lock. On a prolonged stall
+        // seal the map, marking every outstanding branch as a lower bound.
+        // The pool bounds blocked calls across repeated scans.
+        private static let readers: OperationQueue = {
+            let pool = OperationQueue()
+            pool.maxConcurrentOperationCount = 16
+            pool.qualityOfService = .utility
+            return pool
+        }()
+        private var active: [Int: String] = [:]
+        private var partial: Tally?
+        private var lastProgress = SuspendingClock.now
+
+        func map(_ template: Tally, width: Int, stallLimit: TimeInterval) -> Tally? {
+            condition.lock()
+            defer { partial = nil; condition.unlock() }
+            partial = template
+            for worker in 0..<max(width, 1) {
+                Self.readers.addOperation { [self] in
+                    var tally = template
+                    tally.run(self, worker: worker)
+                }
+            }
+            while reading > 0 || !jobs.isEmpty {
+                if Cancellation.requested { cancelled = true; condition.broadcast(); return nil }
+                if lastProgress.duration(to: .now) >= .seconds(stallLimit) {
+                    cancelled = true
+                    condition.broadcast()
+                    guard partial?.sizes.isEmpty == false else { return nil }
+                    for path in Set(active.values).union(jobs.map(\.shown)) {
+                        partial?.unread.insert(path)
+                        partial?.sizes[path, default: 0] += 0
+                    }
+                    jobs.removeAll()
+                    break
+                }
+                condition.wait(until: Date(timeIntervalSinceNow: 0.1))
+            }
+            return partial
+        }
+
+        func next(worker: Int? = nil) -> Job? {
             condition.lock()
             defer { condition.unlock() }
             while true {
                 if Cancellation.requested { cancelled = true }
                 if !cancelled, let job = jobs.popLast() {
                     reading += 1
+                    if let worker { active[worker] = job.shown }
                     return job
                 }
                 if cancelled || reading == 0 {
@@ -403,9 +483,15 @@ extension DiskWalk {
             }
         }
 
-        func finish(adding found: [Job]) {
+        func finish(adding found: [Job], worker: Int? = nil, result: Tally? = nil) {
             condition.lock()
             defer { condition.unlock() }
+            guard !cancelled else { return }
+            if let worker, let result {
+                partial?.collect(result)
+                active[worker] = nil
+                lastProgress = .now
+            }
             jobs += found
             reading -= 1
             condition.broadcast()
@@ -414,6 +500,10 @@ extension DiskWalk {
 
     /// What one thread measured.
     private struct Tally {
+        var includeFiles = false
+        var startup = false
+        var files: [String: Int64] = [:]
+        var visiting: (@Sendable (String) -> Void)?
         let device: dev_t
         let depth: Int
         let skipped: [String]
@@ -428,13 +518,32 @@ extension DiskWalk {
             self.skipped = skipped
         }
 
-        mutating func run(_ frontier: Frontier) {
+        mutating func collect(_ other: Tally) {
+            files.merge(other.files, uniquingKeysWith: +)
+            sizes.merge(other.sizes, uniquingKeysWith: +)
+            owned.merge(other.owned, uniquingKeysWith: +)
+            unread.formUnion(other.unread)
+            links.merge(other.links) {
+                ($0.folder, $0.path ?? "") <= ($1.folder, $1.path ?? "") ? $0 : $1
+            }
+        }
+
+        mutating func run(_ frontier: Frontier, worker: Int? = nil) {
             let batch = Batch()
             defer { batch.free() }
-            while let job = frontier.next() {
+            var count = 0
+            while let job = frontier.next(worker: worker) {
+                count += 1
+                if job.depth < 6 || count.isMultiple(of: 128) { visiting?(job.path) }
                 var found: [Job] = []
-                read(job, batch, into: &found)
-                frontier.finish(adding: found)
+                if let worker {
+                    var directory = self
+                    directory.read(job, batch, into: &found)
+                    frontier.finish(adding: found, worker: worker, result: directory)
+                } else {
+                    read(job, batch, into: &found)
+                    frontier.finish(adding: found)
+                }
             }
         }
 
@@ -446,12 +555,14 @@ extension DiskWalk {
             }
             defer { close(fd) }
             var bytes: Int64 = 0, unshared: Int64 = 0
+            // Keep the same three levels inside each home as a Home scan.
+            let limit = startup && depth == 3 && job.depth < 6 && job.path.hasPrefix("/Users/") ? 5 : depth
             let whole = DiskWalk.list(fd, into: batch) { entry in
                 guard let entry else {
                     unread.insert(job.shown)
                     return true
                 }
-                if take(entry, in: job, into: &found) {
+                if take(entry, in: job, into: &found, limit: limit) {
                     bytes += entry.allocated
                     unshared += entry.owned
                 }
@@ -465,7 +576,7 @@ extension DiskWalk {
         /// Whether the entry's bytes count toward its folder now: not for a
         /// folder, which is read on its own, nor for a file with more than
         /// one name, counted once all are known.
-        private mutating func take(_ entry: Listed, in job: Job, into found: inout [Job]) -> Bool {
+        private mutating func take(_ entry: Listed, in job: Job, into found: inout [Job], limit: Int) -> Bool {
             if entry.kind == .folder {
                 guard !entry.mountPoint else { return false }
                 let name = String(cString: entry.name)
@@ -474,14 +585,20 @@ extension DiskWalk {
                     unread.insert(job.shown)
                     return false
                 }
-                let path = job.path + "/" + name
+                let path = job.path == "/" ? "/" + name : job.path + "/" + name
+                if startup && (job.path == "/" || job.path == "/System") && !DiskWalk.inStartupTree(path) { return false }
+                let visible = startup && (job.path == "/" || path.hasPrefix("/System/") || path.hasPrefix("/usr/"))
+                    ? DiskWalk.startupInode(path, listed: inode, device: device) : inode
                 let depth = job.depth + 1
-                found.append(Job(path: path, inode: inode, depth: depth, shown: depth <= self.depth ? path : job.shown))
+                found.append(Job(path: path, inode: visible, depth: depth, shown: depth <= limit ? path : job.shown))
                 return false
             }
+            let path = includeFiles && job.depth < limit && entry.kind == .file
+                ? (job.path == "/" ? "/" : job.path + "/") + String(cString: entry.name) : nil
+            if let path { files[path] = entry.links > 1 ? 0 : entry.allocated }
             guard entry.links > 1, let inode = entry.inode else { return true }
-            if links[inode].map({ job.shown < $0.folder }) ?? true {
-                links[inode] = Linked(folder: job.shown, bytes: entry.allocated, owned: entry.owned)
+            if links[inode].map({ (job.shown, path ?? "") < ($0.folder, $0.path ?? "") }) ?? true {
+                links[inode] = Linked(path: path, folder: job.shown, bytes: entry.allocated, owned: entry.owned)
             }
             return false
         }

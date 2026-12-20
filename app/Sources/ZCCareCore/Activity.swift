@@ -62,15 +62,33 @@ public struct ActivityEntry: Codable, Sendable, Equatable {
     /// the names of the items still in the Trash.
     @discardableResult
     public mutating func putBackFromTrash(home: String = NSHomeDirectory()) -> [String] {
-        let items = trashed ?? []
-        let restored = items.filter { $0.restore(home: home) }
-        let remaining = items.filter { !restored.contains($0) }
+        guard putBack == nil else { return [] }
+        let restored = (trashed ?? []).filter { $0.restore(home: home) }
+        return recordReturn(restored)
+    }
+
+    /// Finder does the move when macOS keeps the Trash private. Only accept
+    /// the tagged original at its exact destination, never a namesake.
+    public mutating func reconcileFinderReturn() -> [Trashed] {
+        guard putBack == nil else { return [] }
+        let restored = (trashed ?? []).filter {
+            $0.matchesOriginal && Trashed.origin(of: $0.original) == $0.original
+        }
+        if !restored.isEmpty { _ = recordReturn(restored) }
+        return restored
+    }
+
+    private mutating func recordReturn(_ restored: [Trashed]) -> [String] {
+        let returned = Set(restored)
+        let remaining = (trashed ?? []).filter { !returned.contains($0) }
         if remaining.isEmpty {
             putBack = .now
             bytes = 0
         } else {
             trashed = remaining
-            bytes = max(bytes - restored.reduce(0) { $0 + DiskUsage.allocated(URL(fileURLWithPath: $1.original)) }, 0)
+            if bytes > 0 {
+                bytes = max(bytes - restored.reduce(0) { $0 + DiskUsage.allocated(URL(fileURLWithPath: $1.original)) }, 0)
+            }
         }
         return remaining.map { URL(fileURLWithPath: $0.original).lastPathComponent }
     }
@@ -83,7 +101,7 @@ public struct ActivityEntry: Codable, Sendable, Equatable {
 /// must still be the one trashed, carry the tag naming its old place, sit
 /// directly in a real Trash folder on the same volume as that place, and go
 /// back to a path with no link or `..` in it.
-public struct Trashed: Codable, Sendable, Equatable {
+public struct Trashed: Codable, Sendable, Hashable {
     public var original: String
     public var inTrash: String
     /// The item's file and volume numbers once in the Trash: after an empty,
@@ -111,6 +129,11 @@ public struct Trashed: Codable, Sendable, Equatable {
               Self.inTrashFolder(inTrash, home: home), Self.safeDestination(original),
               Self.volume(of: original) == device else { return false }
         return Self.identity(of: original) == nil
+    }
+
+    public var matchesOriginal: Bool {
+        guard let inode, let device, Self.safeDestination(original) else { return false }
+        return Self.identity(of: original) == Identity(inode: inode, device: device)
     }
 
     func restore(home: String) -> Bool {

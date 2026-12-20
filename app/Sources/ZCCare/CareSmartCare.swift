@@ -44,6 +44,9 @@ struct ModuleIntro: View {
                             }
                         }
                     }
+                    if module == .spaceLens {
+                        LensTarget(care: care).padding(.top, 24)
+                    }
                 }
                 .frame(width: width * 0.42, alignment: .leading)
             }
@@ -79,8 +82,10 @@ struct ModuleIntro: View {
     }
 }
 
-private struct ScanButtonStyle: ButtonStyle {
+struct ScanButtonStyle: ButtonStyle {
     let tint: Color
+    var diameter: CGFloat = 94
+    @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var over = false
 
@@ -88,7 +93,7 @@ private struct ScanButtonStyle: ButtonStyle {
         configuration.label
             .font(.system(size: 19, weight: .semibold))
             .foregroundStyle(.white)
-            .frame(width: 94, height: 94)
+            .frame(width: diameter, height: diameter)
             .background {
                 Circle().fill(LinearGradient(colors: [tint.opacity(0.94), tint.opacity(0.28)],
                                              startPoint: .top, endPoint: .bottom))
@@ -98,44 +103,10 @@ private struct ScanButtonStyle: ButtonStyle {
                 Circle().strokeBorder(.white.opacity(0.23)).padding(-5)
             }
             .contentShape(Circle())
-            .scaleEffect(reduceMotion ? 1 : configuration.isPressed ? 0.95 : over ? 1.045 : 1)
+            .opacity(enabled ? 1 : 0.52)
+            .scaleEffect(reduceMotion || !enabled ? 1 : configuration.isPressed ? 0.95 : over ? 1.045 : 1)
             .brightness(over ? 0.06 : 0)
             .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.2), value: over)
             .onHover { over = $0 }
-    }
-}
-
-/// Cleanup summary with an optional action.
-struct ResultCard: View {
-    let title: String
-    let art: Artwork
-    let tint: Color
-    let figure: String
-    let detail: String
-    var working = false
-    var link: (title: String, run: () -> Void)?
-
-    var body: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.system(size: 15, weight: .medium))
-                Text(figure).font(.system(size: 30, weight: .semibold)).monospacedDigit()
-                    .lineLimit(1).minimumScaleFactor(0.65)
-                    .spinning(working)
-                Text(working ? "Looking…" : detail)
-                    .font(.callout).foregroundStyle(.white.opacity(0.76))
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                if let link {
-                    Button(link.title, action: link.run)
-                        .accessibilityLabel("Clean all \(title)")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            GlassIcon(art, size: 96)
-                .shadow(color: tint.opacity(0.38), radius: 18, y: 8)
-        }
-        .padding(18)
-        .background(GlassSurface(tint: tint, radius: 19))
     }
 }

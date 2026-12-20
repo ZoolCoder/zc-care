@@ -13,7 +13,6 @@ extension EnvironmentValues {
 /// recommendation. It samples only while it shows.
 struct MacTab: View {
     @Bindable var store: Store
-    let snapshot: Snapshot
     @Environment(\.panelHost) private var host
     private var open: Store.MacDetail? { store.macDetail }
 
@@ -31,176 +30,256 @@ struct MacTab: View {
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let open {
-                Button { store.macDetail = nil } label: {
-                    Label("Mac Health", systemImage: "chevron.left")
-                }
-                .buttonStyle(.zcLink)
-                .keyboardShortcut("[")
-                .accessibilityLabel("Back to Mac Health")
-                tile(open)
-                Group {
-                    switch open {
-                    case .disk:
-                        DiskActivity(io: vitals.diskIO)
-                        if !store.monitor.volumes.isEmpty { DriveList(store: store, volumes: store.monitor.volumes) }
-                        FreeUpList(store: store)
-                    case .memory:
-                        HistoryChart(title: "Memory Used", monitor: monitor, history: \.memoryHistory)
-                        if let memory = vitals.memory, memory.total > 0, memory.used > 0 { MemoryList(memory: memory) }
-                        TopList(store: store, order: .memory)
-                    case .cpu:
-                        HistoryChart(title: "CPU Load", monitor: monitor, history: \.cpuHistory)
-                        if let tiers = vitals.sensors?.tiers, !tiers.isEmpty { CoreList(tiers: tiers) }
-                        if let sensors = vitals.sensors { SensorList(sensors: sensors) }
-                        TopList(store: store, order: .cpu)
-                    case .battery:
-                        if let battery = vitals.battery { BatteryDetail(battery: battery) }
-                        AwakeList(store: store)
-                        SleepList(store: store)
-                        TopList(store: store, order: .cpu)
-                    case .network: NetworkDetail(store: store)
-                    case .devices: DevicesDetail()
-                    }
-                }
+        VStack(alignment: .leading, spacing: 8) {
+            healthHeader
+            if let snapshot = store.snapshot {
+                protection(snapshot)
             } else {
-                ProtectionTile(store: store, security: snapshot.security, failing: store.findings.filter(\.isSecurity))
-                // Two columns that each stack their tiles, so a tile is only as
-                // tall as what it holds.
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(spacing: 8) {
-                        diskTile
-                        if let battery = vitals.battery { batteryTile(battery) }
-                        networkTile
-                    }
-                    VStack(spacing: 8) {
-                        memoryTile
-                        cpuTile
-                        devicesTile
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking protection…").font(.headline)
+                }
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, minHeight: 86, alignment: .leading)
+                .background(MenuSurface())
+            }
+            HStack(spacing: 8) {
+                diskTile
+                memoryTile
+            }
+            HStack(spacing: 8) {
+                if let battery = vitals.battery {
+                    tile(.battery, battery.symbol, "Battery", height: 59, value: "\(battery.percent)%") {
+                        Text(battery.timeLeft ?? battery.state)
                     }
                 }
-                Recommendation(advice: vitals.advice(insecure: store.insecure, updates: snapshot.outdated.count,
-                                                     updatesUnknown: snapshot.updatesUnknown), act: act)
+                tile(.cpu, "cpu", "CPU", height: 59, value: vitals.sensors.map { "\(Int($0.cpuTemp.rounded()))°C" }) {
+                    Text(vitals.cpuLoad.map { "Load: \(Int(($0 * 100).rounded()))%" } ?? "Reading load…")
+                }
+            }
+            HStack(alignment: .top, spacing: 8) {
+                networkTile
+                devicesTile
+            }
+            Text("Today’s Recommendation")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.78))
+                .padding(.top, 10).padding(.leading, 11)
+            if let snapshot = store.snapshot {
+                recommendation(snapshot)
+            } else {
+                HStack(spacing: 12) {
+                    GlassIcon(.introSmartCare, size: 53)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Checking your Mac…").font(.headline)
+                        Text("You can explore the live monitors while the checks finish.").foregroundStyle(.secondary)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, minHeight: 110, alignment: .leading)
+                .background(MenuSurface())
             }
         }
+        .font(.system(size: 13))
     }
 
-    @ViewBuilder private func tile(_ detail: Store.MacDetail) -> some View {
-        switch detail {
-        case .disk: diskTile
-        case .memory: memoryTile
-        case .battery: if let battery = vitals.battery { batteryTile(battery) }
-        case .cpu: cpuTile
-        case .network: networkTile
-        case .devices: devicesTile
+    private var healthHeader: some View {
+        let grade = vitals.grade(insecure: store.insecure)
+        return Button { toggle(.summary) } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Text("Mac Health:")
+                        Text(store.snapshot == nil || vitals.memory == nil ? "Checking…" : grade.rawValue)
+                            .foregroundStyle(grade == .good || grade == .excellent ? Theme.hex(0xA6ECFF) : grade.color)
+                    }
+                    .font(.system(size: 18, weight: .bold))
+                    Text(monitor.model).foregroundStyle(.white.opacity(0.78))
+                }
+                Spacer()
+                MenuComputer(portable: vitals.battery != nil || monitor.model.contains("Book"))
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 62)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .help("Show Mac health details")
+    }
+
+    private func protection(_ snapshot: Snapshot) -> some View {
+        let checks = snapshot.security
+        let passing = checks.filter(\.isOK)
+        let failing = store.findings.filter(\.isSecurity)
+        let fixes = failing.filter { !$0.isUnknown }
+        let unknown = store.healthUnknown || checks.isEmpty
+        let ignored = store.ignoredFindings.filter(\.isSecurity)
+        let unsure = unknown || store.insecure == nil || (fixes.isEmpty && !ignored.isEmpty)
+        let names = fixes.isEmpty ? (failing.isEmpty ? passing : failing) : fixes
+        let status: String
+        if unknown { status = "Not checked" }
+        else if !fixes.isEmpty { status = "\(fixes.count) to fix" }
+        else if !failing.isEmpty { status = "\(failing.count) unread" }
+        else if !ignored.isEmpty { status = "\(ignored.count) ignored" }
+        else { status = "Protected" }
+        let color = unsure ? Color.white.opacity(0.7) : fixes.isEmpty ? Theme.good : Theme.warning
+        return Button { toggle(.protection) } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    Image(systemName: "shield.lefthalf.filled").foregroundStyle(color)
+                    Text("Protection by")
+                    BrandMark.image(size: 15)
+                    Text("ZC Care")
+                    Spacer(minLength: 2)
+                    Image(systemName: unsure ? "questionmark.circle" : fixes.isEmpty ? "checkmark" : "exclamationmark.triangle")
+                        .foregroundStyle(color)
+                    Text(status).font(.system(size: 12, weight: .medium))
+                }
+                .font(.system(size: 14, weight: .semibold))
+                .padding(.bottom, 2)
+                Text(unknown ? "Security checks could not be read" : "\(passing.count) of \(checks.count) security checks passed")
+                ViewThatFits(in: .horizontal) {
+                    if !unknown, !names.isEmpty {
+                        Text(names.prefix(3).map(\.title).joined(separator: ", ")).fixedSize()
+                        if names.count > 1 { Text(names[0].title + " and \(names.count - 1) more").fixedSize() }
+                    }
+                    Text("Review your security checks")
+                }
+                .foregroundStyle(.white.opacity(0.72))
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 86, alignment: .leading)
+        }
+        .buttonStyle(MenuCardStyle(selected: open == .protection, dimmed: open != nil && open != .protection))
+        .help(open == .protection ? "Close details" : "Review security checks")
     }
 
     private var diskTile: some View {
-        Tile(symbol: "internaldrive", tint: Theme.hex(0x46DCC3), title: vitals.disk?.name ?? "Disk",
-             level: vitals.disk.flatMap { $0.total > 0 ? 1 - Double($0.available) / Double($0.total) : nil }, link: "Free Up", selected: open == .disk,
-             action: { toggle(.disk) }) {
-            if let disk = vitals.disk {
-                Text("\(Store.bytes(disk.available)) free").font(.headline).foregroundStyle(disk.isLow ? Theme.warning : .white)
-                Text("\(Store.bytes(disk.total)) total")
-            }
-            if !store.monitor.volumes.isEmpty {
-                Text(Store.counted(store.monitor.volumes.count, "drive") + " connected")
-            }
+        tile(.disk, "internaldrive.fill", vitals.disk?.name ?? "Disk", height: 79, link: "Free Up") {
+            Text(vitals.disk.map { "Available: \(Store.bytes($0.available))" } ?? "Reading storage…")
+                .foregroundStyle(vitals.disk?.isLow == true ? Theme.warning : .white.opacity(0.82))
         }
     }
 
     private var memoryTile: some View {
-        Tile(symbol: "memorychip", tint: Theme.hex(0x75BFFF), title: "Memory", history: monitor.memoryHistory.values, link: "Free Up", selected: open == .memory,
-             action: { toggle(.memory) }) {
-            if let m = vitals.memory {
-                Text("\(Store.bytes(m.used, .memory)) used").font(.headline).foregroundStyle(.white)
-                Text("\(Store.bytes(m.total, .memory)) total · \(m.pressure)% pressure")
-                    .foregroundStyle(m.pressure >= 75 ? Theme.bad : m.pressure >= 50 ? Theme.warning : .white.opacity(0.8))
-            }
-        }
-    }
-
-    private func batteryTile(_ b: Battery) -> some View {
-        Tile(symbol: b.symbol, tint: Theme.good, title: "Battery", value: Text("\(b.percent)%"), level: Double(b.percent) / 100, link: "Details",
-             selected: open == .battery, action: { toggle(.battery) }) {
-            Text(b.timeLeft.map { b.state + " · " + $0 } ?? b.state).font(.headline).foregroundStyle(.white)
-            if let capacity = b.capacity {
-                Text("Health \(capacity) %" + (b.cycles.map { " · \($0) cycles" } ?? ""))
-                    .foregroundStyle(b.needsService ? Theme.warning : .secondary)
-            }
-        }
-    }
-
-    private var cpuTile: some View {
-        Tile(symbol: "cpu", tint: Theme.warning, title: "CPU", value: vitals.sensors.map(temperature), history: monitor.cpuHistory.values, link: "Top Apps",
-             selected: open == .cpu, action: { toggle(.cpu) }) {
-            Text(vitals.cpuLoad.map { "\(Int(($0 * 100).rounded()))% load" } ?? "Reading load…")
-                .font(.headline).foregroundStyle(.white)
-            if let fans = vitals.sensors?.fans, !fans.isEmpty {
-                Text("Fans: \(fans.reduce(0, +) / fans.count) rpm")
-            }
+        tile(.memory, "memorychip", "Memory", height: 79, link: "Top Apps") {
+            Text(vitals.memory.map { "Pressure: \($0.pressure)%" } ?? "Reading memory…")
+                .foregroundStyle((vitals.memory?.pressure ?? 0) >= 50 ? Theme.warning : .white.opacity(0.82))
         }
     }
 
     private var networkTile: some View {
         let net = vitals.network
-        return Tile(symbol: net?.wifi == false ? "network" : "wifi", tint: Theme.hex(0x73DFFF), title: net.map { $0.wifi ? "Wi-Fi" : $0.interface } ?? "Network",
-                    link: "Details", selected: open == .network, action: { toggle(.network) }) {
+        let title = net.map { $0.wifi ? "Wi-Fi" : $0.interface } ?? "Network"
+        return tile(.network, net?.wifi == false ? "network" : "wifi", title,
+                    height: 115) {
             if let net {
-                Label(Store.rate(Int64(net.up)), systemImage: "arrow.up")
-                Label(Store.rate(Int64(net.down)), systemImage: "arrow.down")
+                HStack(spacing: 6) { Image(systemName: "arrow.up"); Text(Store.rate(Int64(net.up))) }
+                HStack(spacing: 6) { Image(systemName: "arrow.down"); Text(Store.rate(Int64(net.down))) }
+            } else {
+                Text(monitor.connectionRead && monitor.connection == nil ? "Not connected" : "Reading traffic…")
             }
-            if let s = monitor.speed {
-                Text("Speed: \(mbps(s.down)) down, \(mbps(s.up)) up").foregroundStyle(.primary)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            Button(monitor.testingSpeed ? "Testing…" : monitor.speed == nil ? "Test Speed" : "Test Again") {
+                store.macDetail = .network
+                monitor.startSpeedTest()
             }
+            .font(.system(size: 12, weight: .medium))
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.hex(0x8ADFFF))
+            .disabled(monitor.testingSpeed)
+            .padding(.trailing, 12).padding(.bottom, 10)
+            .help("Run a network speed test using your internet connection")
         }
     }
 
     private var devicesTile: some View {
-        Tile(symbol: "dot.radiowaves.left.and.right", tint: Theme.accent, title: "Devices", link: "Details", selected: open == .devices,
-             action: { toggle(.devices) }) {
+        tile(.devices, nil, "Connected Devices", height: 115) {
             if vitals.devices.isEmpty {
-                Text("Nothing connected")
+                Text("No Bluetooth devices")
+                Text("Displays and USB").font(.callout).foregroundStyle(Theme.hex(0x8ADFFF))
             }
-            ForEach(vitals.devices) { d in
-                HStack(spacing: 4) {
-                    Image(systemName: deviceSymbol(d.kind)).frame(width: 14)
-                    Text(d.name).lineLimit(1)
-                    Spacer(minLength: 2)
-                    if let battery = d.battery { Text("\(battery) %").monospacedDigit() }
+            ForEach(vitals.devices.prefix(vitals.devices.count > 3 ? 2 : 3)) { device in
+                HStack(spacing: 6) {
+                    Image(systemName: deviceSymbol(device.kind)).frame(width: 15)
+                    Text(device.name)
+                    Spacer(minLength: 1)
+                    if let battery = device.battery {
+                        Text("\(battery)%").foregroundStyle(battery <= 20 ? Theme.warning : Theme.good)
+                    }
                 }
             }
+            if vitals.devices.count > 3 { Text("+ \(vitals.devices.count - 2) more").font(.caption) }
         }
+    }
+
+    private func tile<Lines: View>(_ detail: Store.MacDetail, _ symbol: String?, _ title: String,
+                                   height: CGFloat, value: String? = nil, link: String? = nil,
+                                   @ViewBuilder lines: () -> Lines) -> some View {
+        Button { toggle(detail) } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    if let symbol {
+                        Image(systemName: symbol)
+                            .foregroundStyle(.white.opacity(0.84).gradient)
+                            .shadow(color: .black.opacity(0.28), radius: 1, y: 1)
+                            .accessibilityHidden(true)
+                    }
+                    Text(title).font(.system(size: 14, weight: .semibold))
+                    Spacer(minLength: 1)
+                    if let value { Text(value).monospacedDigit() }
+                }
+                VStack(alignment: .leading, spacing: 4) { lines() }
+                    .foregroundStyle(.white.opacity(0.82))
+                    .monospacedDigit()
+                if let link {
+                    Spacer(minLength: 0)
+                    Text(link).font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.hex(0x8ADFFF))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            .lineLimit(1).minimumScaleFactor(0.85)
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: height, alignment: .topLeading)
+        }
+        .buttonStyle(MenuCardStyle(selected: open == detail, dimmed: open != nil && open != detail))
+        .help(open == detail ? "Close details" : "Show \(title) details")
+    }
+
+    private func recommendation(_ snapshot: Snapshot) -> some View {
+        let advice = vitals.advice(insecure: store.insecure, updates: snapshot.outdated.count,
+                                   updatesUnknown: snapshot.updatesUnknown)
+        return HStack(spacing: 12) {
+            GlassIcon(.introSmartCare, size: 53)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(advice.title).font(.system(size: 14, weight: .semibold))
+                Text(advice.body).foregroundStyle(.white.opacity(0.78)).fixedSize(horizontal: false, vertical: true)
+                Button(advice.button ?? "Open Smart Care") { act(advice.action) }
+                    .controlSize(.small).padding(.top, 2)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 110, alignment: .leading)
+        .background(MenuSurface())
+        .opacity(open == nil ? 1 : 0.7)
     }
 
     // MARK: Actions
 
     private func toggle(_ detail: Store.MacDetail) {
-        show(open == detail ? nil : detail)
-    }
-
-    private func show(_ detail: Store.MacDetail?) {
-        store.macDetail = detail
+        store.macDetail = open == detail ? nil : detail
     }
 
     private func act(_ action: Advice.Action) {
-        switch action {
-        case .freeUp: show(.disk)
-        case .memory: show(.memory)
-        case .cpu: show(.cpu)
-        case .security: store.tab = .health
-        case .updates: store.tab = .updates
-        case .battery: show(.battery)
-        case .none: break
+        if let detail = action.detail {
+            store.macDetail = detail
+        } else {
+            store.openCare?(.smartCare)
         }
-    }
-
-    // MARK: Looks
-
-    private func temperature(_ s: Sensors) -> Text {
-        Text("\(Int(s.cpuTemp.rounded()))°C").foregroundStyle(s.cpuTemp >= 95 ? Theme.bad : s.cpuTemp >= 80 ? Theme.warning : .secondary)
     }
 
     private func deviceSymbol(_ kind: String) -> String {
@@ -214,171 +293,265 @@ struct MacTab: View {
     }
 }
 
-/// A single hit area for each live reading. The selected tile is also
-/// shown above its graphs so the current reading stays in context.
-private struct Tile<Lines: View>: View {
-    let symbol: String
-    let tint: Color
-    let title: String
-    var value: Text?
-    var level: Double?
-    var history: [Double] = []
-    let link: String
-    let selected: Bool
-    let action: () -> Void
-    @ViewBuilder let lines: Lines
-    @State private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    Image(systemName: symbol)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(tint)
-                        .frame(width: 22, height: 22)
-                        .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(tint.opacity(0.32)))
-                        .accessibilityHidden(true)
-                    Text(title).font(.callout.weight(.semibold)).lineLimit(1)
-                    Spacer(minLength: 1)
-                    if let value { value.font(.caption.monospacedDigit().weight(.semibold)) }
-                    if let level {
-                        ZStack {
-                            Circle().stroke(.white.opacity(0.16), lineWidth: 3)
-                            Circle().trim(from: 0, to: min(1, max(0, level)))
-                                .stroke(tint.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
-                        }
-                        .frame(width: 16, height: 16)
-                        .accessibilityHidden(true)
-                    } else if history.count > 1 {
-                        VitalTrace(samples: history, tint: tint)
-                    }
-                    Image(systemName: selected ? "chevron.up" : "chevron.right")
-                        .font(.caption2.bold()).foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                }
-                VStack(alignment: .leading, spacing: 2) { lines }
-                    .font(.caption).monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.8))
-                    .minimumScaleFactor(0.85)
-                    .frame(minHeight: 30, alignment: .leading)
-            }
-            .padding(.horizontal, 11).padding(.vertical, 9)
-            .frame(maxWidth: .infinity, minHeight: 82, alignment: .topLeading)
-            .background(GlassSurface(tint: tint.opacity(hovered ? 0.95 : 0.45), selected: selected, radius: 15))
-            .contentShape(RoundedRectangle(cornerRadius: 15))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .help(selected ? "Back to Mac Health" : "\(title) · \(link)")
-        .accessibilityHint(selected ? "Back to Mac Health" : link)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-/// The panel already samples these fractions. Never interpolate missing history.
-private struct VitalTrace: View {
-    let samples: [Double]
-    let tint: Color
-
-    var body: some View {
-        Canvas { context, size in
-            let values = samples.suffix(24)
-            var path = Path()
-            for (i, value) in values.enumerated() {
-                let point = CGPoint(x: CGFloat(i) * size.width / CGFloat(max(1, values.count - 1)),
-                                    y: (1 - min(1, max(0, value))) * size.height)
-                if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
-            }
-            context.stroke(path, with: .color(tint), style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
-            path.addLine(to: CGPoint(x: size.width, y: size.height))
-            path.addLine(to: CGPoint(x: 0, y: size.height))
-            path.closeSubpath()
-            context.fill(path, with: .linearGradient(Gradient(colors: [tint.opacity(0.42), .clear]),
-                                                     startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-        }
-        .frame(width: 40, height: 17)
-        .accessibilityHidden(true)
-    }
-}
-
-/// The doctor's security checks as one card; a click opens the Health tab.
-private struct ProtectionTile: View {
+/// Only the selected monitor creates its expensive detail views.
+struct MonitorDetails: View {
     let store: Store
-    let security: [Check]
-    /// Without the checks the user ignored, unlike `security`.
-    let failing: [Check]
+    let detail: Store.MacDetail
+    private var monitor: Monitor { store.monitor }
+    private var vitals: Vitals { monitor.vitals }
+
+    private var title: String {
+        switch detail {
+        case .summary: "Mac Health"
+        case .protection: "Protection"
+        case .updates: "Updates"
+        case .disk: vitals.disk?.name ?? "Storage"
+        case .memory: "Memory"
+        case .cpu: "CPU"
+        case .battery: "Battery"
+        case .network: "Network"
+        case .devices: "Connected Devices"
+        }
+    }
+
+    private var destination: Care.Module? {
+        switch detail {
+        case .summary: .smartCare
+        case .protection: .protection
+        case .updates: .apps
+        case .disk: .cleanup
+        case .memory, .battery, .cpu: .performance
+        case .devices, .network: nil
+        }
+    }
 
     var body: some View {
-        let passing = security.filter(\.isOK)
-        let toFix = failing.filter { !$0.isUnknown }
-        let unread = failing.count - toFix.count
-        // Zero failures among zero checks is not protection.
-        let unknown = store.healthUnknown || security.isEmpty
-        // A check that went unread is neither a fix nor a pass.
-        let unsure = unknown || store.insecure == nil
-        Button { store.tab = .health } label: {
-            HStack(alignment: .top, spacing: 10) {
-                GlassIcon(.protection, size: 39)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Protection").font(.headline)
-                    Text(unknown ? "Security checks could not be read" : "\(passing.count) of \(security.count) security checks pass")
-                        .font(.caption.weight(.medium))
-                    // What needs fixing comes first: passing names under "3 to fix" misread.
-                    if !unknown {
-                        Text((toFix.isEmpty ? failing.isEmpty ? passing : failing : toFix).prefix(3).map(\.title).joined(separator: ", "))
-                            .font(.caption).foregroundStyle(.white.opacity(0.76)).lineLimit(1)
-                    }
+        VStack(spacing: 12) {
+            HStack {
+                Text(title).font(.system(size: 18, weight: .bold)).lineLimit(1)
+                Spacer()
+                Button { store.macDetail = nil } label: {
+                    Image(systemName: "xmark").accessibilityLabel("Close details")
+                }
+                .buttonStyle(.icon)
+                .keyboardShortcut("[")
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    contents
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .id(detail)
+            if let destination {
+                Divider()
+                Button {
+                    store.openCare?(destination)
+                } label: {
+                    Label("Open " + destination.rawValue, systemImage: "arrow.up.forward.square")
+                }
+                .buttonStyle(.zcLink)
+                .disabled(store.busy != nil)
+            }
+        }
+        .padding(16)
+    }
+
+    @ViewBuilder private var contents: some View {
+        switch detail {
+        case .summary:
+            HStack {
+                MenuComputer(portable: vitals.battery != nil || monitor.model.contains("Book"))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(monitor.model).font(.headline)
+                    Text(store.statusSummary).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Label(unknown ? "Not checked" : unsure ? "\(unread) not read" : toFix.isEmpty ? "Protected" : "\(toFix.count) to fix",
-                      systemImage: unsure ? "questionmark" : toFix.isEmpty ? "checkmark" : "exclamationmark.triangle")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(unsure ? Color.secondary : toFix.isEmpty ? Theme.good : Theme.warning)
+                RefreshButton(store: store)
             }
-            .padding(11)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(GlassSurface(tint: Theme.bad, radius: 15))
-            .contentShape(Rectangle())
+            .padding().background(MenuSurface())
+            if store.snapshot == nil {
+                ProgressView("Checking your Mac…").frame(maxWidth: .infinity)
+            } else {
+                ForEach(vitals.concerns(insecure: store.insecure), id: \.title) { advice in
+                    Button {
+                        store.macDetail = advice.action.detail
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(advice.title).font(.headline)
+                                Text(advice.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        }
+                        .padding(12)
+                    }
+                    .buttonStyle(MenuCardStyle())
+                }
+                HealthTab(store: store)
+            }
+        case .protection:
+            SecurityReview(store: store)
+        case .updates:
+            if let snapshot = store.snapshot {
+                UpdatesTab(store: store, system: store.system, items: snapshot.outdated, unknown: snapshot.updatesUnknown)
+            }
+        case .disk:
+            if let disk = vitals.disk, disk.total > 0 {
+                CapacityRing(total: disk.total, available: disk.available, memory: false)
+            }
+            FreeUpList(store: store)
+            DiskActivity(io: vitals.diskIO)
+            if !monitor.volumes.isEmpty { DriveList(store: store, volumes: monitor.volumes) }
+        case .memory:
+            if let memory = vitals.memory, memory.total > 0 {
+                CapacityRing(total: memory.total, available: max(0, memory.total - memory.used), memory: true)
+                HStack(spacing: 8) {
+                    metric("Pressure", "\(memory.pressure)%")
+                    metric("Swap Used", memory.swapUsed == 0 ? "None" : Store.bytes(memory.swapUsed, .memory))
+                }
+            }
+            TopList(store: store, order: .memory)
+            HistoryChart(title: "Memory Used", monitor: monitor, history: \.memoryHistory)
+            if let memory = vitals.memory, memory.total > 0, memory.used > 0 { MemoryList(memory: memory) }
+        case .cpu:
+            HistoryChart(title: "CPU Load", monitor: monitor, history: \.cpuHistory)
+            TopList(store: store, order: .cpu)
+            if let sensors = vitals.sensors { SensorList(sensors: sensors) }
+            if let tiers = vitals.sensors?.tiers, !tiers.isEmpty { CoreList(tiers: tiers) }
+        case .battery:
+            if let battery = vitals.battery { BatteryDetail(battery: battery) }
+            AwakeList(store: store)
+            SleepList(store: store)
+            TopList(store: store, order: .cpu)
+        case .network: NetworkDetail(store: store)
+        case .devices:
+            if !vitals.devices.isEmpty {
+                SectionTitle(title: "Bluetooth")
+                ListCard {
+                    ForEach(vitals.devices) { device in
+                        ValueRow(title: device.name, value: device.battery.map { "\($0)%" } ?? "Connected")
+                    }
+                }
+            }
+            DevicesDetail()
         }
-        .buttonStyle(.plain)
-        .help("Open the Health tab")
+    }
+
+    private func metric(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).foregroundStyle(.secondary)
+            Text(value).font(.title3.bold().monospacedDigit())
+        }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(MenuSurface())
     }
 }
 
-private struct Recommendation: View {
-    let advice: Advice
-    let act: (Advice.Action) -> Void
+private struct SecurityReview: View {
+    let store: Store
 
     var body: some View {
-        HStack(spacing: 10) {
-            GlassIcon(art, size: 34)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(advice.title).font(.callout.weight(.semibold))
-                Text(advice.body).font(.caption).foregroundStyle(.white.opacity(0.76))
-                    .fixedSize(horizontal: false, vertical: true)
+        let checks = store.snapshot?.security ?? []
+        let passed = checks.filter(\.isOK)
+        let findings = store.findings.filter(\.isSecurity)
+        let ignored = store.ignoredFindings.filter(\.isSecurity)
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                if store.healthUnknown || checks.isEmpty {
+                    Text("Security checks unavailable").font(.headline)
+                    Text("Refresh to try again.").foregroundStyle(.secondary)
+                } else {
+                    Text("\(passed.count) of \(checks.count) checks passed").font(.headline)
+                    if let at = store.refreshedAt {
+                        Text("Checked \(at, style: .relative) ago").foregroundStyle(.secondary)
+                    }
+                }
             }
-            Spacer(minLength: 0)
-            if let button = advice.button {
-                Button(button) { act(advice.action) }.controlSize(.small)
+            Spacer()
+            RefreshButton(store: store)
+        }
+        .padding(12).background(MenuSurface())
+        if !findings.isEmpty {
+            SectionTitle(title: "Needs review", count: findings.count)
+            ListCard {
+                ForEach(findings) { check in FindingRow(store: store, check: check) }
             }
         }
-        .padding(11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(GlassSurface(tint: Theme.accent, radius: 15))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Today's recommendation")
+        if !ignored.isEmpty {
+            SectionTitle(title: "Ignored", count: ignored.count)
+            ListCard {
+                ForEach(ignored) { check in
+                    HStack {
+                        Text(check.title)
+                        Spacer()
+                        Button("Restore") { store.ignored.remove(check.name) }.controlSize(.small)
+                    }
+                    .modifier(Hover())
+                }
+            }
+        }
+        if !passed.isEmpty {
+            SectionTitle(title: "Passed", count: passed.count)
+            ListCard {
+                ForEach(passed) { check in
+                    HStack {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.good)
+                        Text(check.title)
+                        Spacer()
+                    }
+                    .modifier(Hover())
+                }
+            }
+        }
+    }
+}
+
+private struct CapacityRing: View {
+    let total: Int64
+    let available: Int64
+    let memory: Bool
+    private var used: Int64 { max(0, total - available) }
+    private let cyan = Theme.hex(0x70EAF1)
+    private let violet = Theme.hex(0xA07CFF)
+
+    private func bytes(_ value: Int64) -> String {
+        Store.bytes(value, memory ? .memory : .file)
     }
 
-    private var art: Artwork {
-        switch advice.action {
-        case .freeUp: .cleanup
-        case .memory, .cpu, .battery: .performance
-        case .security: .smartCare
-        case .updates: .apps
-        case .none: .complete
+    var body: some View {
+        HStack(spacing: 28) {
+            ZStack {
+                Circle().stroke(cyan, lineWidth: 15)
+                Circle().trim(from: 0, to: CGFloat(used) / CGFloat(total))
+                    .stroke(AngularGradient(colors: [violet, Theme.hex(0x616DFF), violet], center: .center), lineWidth: 15)
+                    .rotationEffect(.degrees(-90))
+                VStack(spacing: 3) {
+                    Text(bytes(total)).font(.system(size: 19, weight: .bold)).minimumScaleFactor(0.7).lineLimit(1)
+                    Text("Total").foregroundStyle(.secondary)
+                }.padding(10)
+            }
+            .frame(width: 126, height: 126)
+            .shadow(color: violet.opacity(0.32), radius: 10)
+            VStack(alignment: .leading, spacing: 15) {
+                legend("Used", bytes(used), violet)
+                legend("Available", bytes(available), cyan)
+            }
+        }
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func legend(_ label: String, _ value: String, _ color: Color) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Circle().fill(color).frame(width: 9, height: 9)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label).foregroundStyle(.secondary)
+                Text(value).font(.title3.bold().monospacedDigit())
+            }
         }
     }
 }
@@ -510,6 +683,7 @@ private struct NetworkDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            speed
             if let connection = monitor.connection {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
@@ -541,29 +715,46 @@ private struct NetworkDetail: View {
             } else {
                 Text(monitor.connectionRead ? "Not connected" : "…").foregroundStyle(.secondary)
             }
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    SectionTitle(title: "Speed")
-                    Spacer()
-                    if monitor.testingSpeed {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Button(monitor.speed == nil ? "Test Speed" : "Test Again") { Task { await store.testSpeed() } }
-                            .buttonStyle(.zcLink).font(.caption)
-                    }
-                }
-                ListCard {
-                    ValueRow(title: "Download", value: monitor.speed.map { mbps($0.down) } ?? "–")
-                    ValueRow(title: "Upload", value: monitor.speed.map { mbps($0.up) } ?? "–")
-                    if let latency = monitor.speed?.latency {
-                        ValueRow(title: "Latency", value: "\(Int(latency.rounded())) ms", warn: latency >= 100)
-                    }
-                }
-            }
             TrafficList(store: store)
             listening
         }
         .task { await readListeners() }
+    }
+
+    private var speed: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                SectionTitle(title: "Speed")
+                Spacer()
+                if monitor.testingSpeed {
+                    ProgressView().controlSize(.small)
+                    Button("Cancel") { monitor.cancelSpeedTest() }
+                } else {
+                    Button(monitor.speed == nil ? "Test Speed" : "Test Again") { monitor.startSpeedTest() }
+                }
+            }
+            .buttonStyle(.zcLink)
+            ListCard {
+                if monitor.testingSpeed {
+                    Text("Measuring download, upload and latency…").modifier(Hover())
+                } else if let speed = monitor.speed {
+                    ValueRow(title: "Download", value: mbps(speed.down))
+                    ValueRow(title: "Upload", value: mbps(speed.up))
+                    if let latency = speed.latency {
+                        ValueRow(title: "Latency", value: "\(Int(latency.rounded())) ms", warn: latency >= 100)
+                    }
+                    if let at = monitor.speedMeasuredAt {
+                        Text("Last tested \(at, style: .time)").font(.caption).foregroundStyle(.secondary).modifier(Hover())
+                    }
+                } else {
+                    Text("Test your internet connection. This uses network data.")
+                        .foregroundStyle(.secondary).modifier(Hover())
+                }
+                if let issue = monitor.speedIssue {
+                    Text(issue).foregroundStyle(Theme.warning).modifier(Hover())
+                }
+            }
+        }
     }
 
     private var listening: some View {
@@ -1146,7 +1337,7 @@ private struct TopList: View {
             SectionTitle(title: order == .memory ? "Using the most memory" : "Using the most CPU")
             ListCard {
             if store.monitor.top.isEmpty {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+                ProgressView("Reading apps…").controlSize(.small).frame(maxWidth: .infinity)
             }
             ForEach(store.monitor.top) { proc in
                 let app = NSRunningApplication(processIdentifier: proc.pid)

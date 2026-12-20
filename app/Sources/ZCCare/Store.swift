@@ -46,7 +46,7 @@ final class Store {
         }
     }
 
-    enum MacDetail: String { case disk, memory, cpu, battery, network, devices }
+    typealias MacDetail = ZCCareCore.MacDetail
     /// The target whose items the overview shows, and what they are.
     var expanded: String?
     var targetItems: [String: [Item]] = [:]
@@ -135,7 +135,9 @@ final class Store {
     /// Set by Care, which drops what the list names from its own lists.
     var ignoreListChanged: (() -> Void)?
     /// Set by Care, whose lists of that kind are stale once files come back.
-    var putBackDone: ((ActivityEntry.Kind) -> Void)?
+    var putBackDone: ((ActivityEntry.Kind, [Trashed]) -> Void)?
+    var finderReturns: Set<Date> = []
+    @ObservationIgnored var finderCheck: Task<Void, Never>?
     /// Set by Care, which holds Space Lens's scans: what grew lately, for
     /// the low-space alert to name.
     var spaceGrowth: (() -> (growers: [Grower], since: Date)?)?
@@ -166,7 +168,10 @@ final class Store {
         // whichever of its windows is open.
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
                                                queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.checkAccess() }
+            MainActor.assumeIsolated {
+                self?.checkAccess()
+                self?.watchFinderReturns()
+            }
         }
     }
 
@@ -452,8 +457,8 @@ final class Store {
 
     /// Opening the menu reads again once the last read is a few minutes old.
     func refreshIfStale() {
-        guard let refreshedAt, Date.now.timeIntervalSince(refreshedAt) > 120 else { return }
-        Task { await refresh() }
+        guard let refreshedAt, !refreshing, Date.now.timeIntervalSince(refreshedAt) > 120 else { return }
+        Task { if !refreshing { await refresh() } }
     }
 
     func chooseConfig() {
@@ -596,8 +601,20 @@ final class Store {
 
     @discardableResult
     func updateAll() async -> Bool {
-        await change("Updating " + Self.counted(snapshot?.outdated.count ?? 0, "package"), confirm: true) {
-            (try await $0.plan(upgrade: true, savingTo: self.planFile), false)
+        await updatePackages(snapshot?.reviewablePackages ?? [])
+    }
+
+    func updatePackages(_ items: [Item]) async -> Bool {
+        guard let scope = PackageUpgrade(items) else {
+            message = Message(text: "Package details are incomplete. Rescan before updating.", failed: true)
+            return false
+        }
+        return await change("Updating " + Self.counted(items.count, "package"), confirm: true) { cli in
+            let plan = try await cli.plan(upgrade: true, targets: scope.targets, only: scope.resources, savingTo: self.planFile)
+            guard scope.matches(plan) else {
+                throw CLIError(message: "The update plan doesn’t match your selection. Rescan before updating.")
+            }
+            return (plan, false)
         }
     }
 
