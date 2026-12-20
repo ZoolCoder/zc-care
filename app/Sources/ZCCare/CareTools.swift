@@ -22,21 +22,14 @@ struct MyTools: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            CareHeader(title: "My Tools", subtitle: "Every tool in one place")
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search Tools", text: $search).textFieldStyle(.plain).findShortcut()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Capsule().fill(Color.white.opacity(0.1)))
-            .frame(maxWidth: 320)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 28)
-            .padding(.bottom, 14)
+            CareHeader(module: .tools, subtitle: "Every tool in one place", search: $search)
+            let results = shown
             ScrollView {
+                if results.isEmpty {
+                    ContentUnavailableView.search(text: search)
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 14)], spacing: 14) {
-                    ForEach(shown) { ToolCard(tool: $0, busy: care.store.busy != nil) }
+                    ForEach(results) { ToolCard(tool: $0, busy: care.store.busy != nil) }
                 }
                 .padding(.horizontal, 28)
                 .padding(.bottom, 70)
@@ -65,7 +58,7 @@ struct MyTools: View {
                 else { care.store.message = Store.Message(text: "Mail has no attachments here", failed: false) }
             },
             Tool(title: "Trash Bins", detail: "Empty the Trash; what is in it is deleted for good.", symbol: "xmark.bin.fill", colors: Tint.gray,
-                 button: "Empty") { Task { await care.store.emptyTrash() } },
+                 button: "Empty Trash…") { Task { await care.store.emptyTrash() } },
             Tool(title: "Large and Old Files", detail: "Find big files and downloads you have not opened in months.",
                  symbol: "folder.fill", colors: Tint.cyan, button: "Review") { care.open(.clutter) },
             Tool(title: "Duplicate Finder", detail: "Find copies of the same file and keep one.",
@@ -118,7 +111,7 @@ private struct ToolCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top) {
-                SymbolTile(symbol: tool.symbol, colors: tool.colors, size: 44)
+                SymbolTile(symbol: tool.symbol, colors: tool.colors, size: 50)
                 Spacer()
                 if tool.isNew {
                     Text("New").font(.caption2.weight(.bold))

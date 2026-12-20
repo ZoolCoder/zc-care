@@ -9,7 +9,7 @@ struct ProtectionView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            CareHeader(title: "Protection", subtitle: subtitle, busy: care.loadingProtection,
+            CareHeader(module: .protection, subtitle: subtitle, busy: care.loadingProtection,
                    action: ("Rescan", { Task { care.assessments = [:]; await care.loadProtection() } }))
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {

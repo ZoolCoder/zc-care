@@ -15,10 +15,16 @@ struct ApplicationsView: View {
 
     enum Filter: String, CaseIterable { case all = "All", updates = "Updates", undeclared = "Not in Brewfile", unused = "Unused", intel = "Intel Only", leftovers = "Leftovers" }
 
+    private var subtitle: String {
+        let apps = "\(Store.counted(care.apps.count, "app")) · \(Store.bytes(total))"
+        let updates = care.smartPackages.map { Store.counted($0.count, "package update") }
+        return apps + " · " + (updates ?? "Package updates not checked")
+    }
+
     var body: some View {
         let copies = care.copies
         return VStack(spacing: 0) {
-            CareHeader(title: "Applications", subtitle: "\(Store.counted(care.apps.count, "app")), \(Store.bytes(total)) in all",
+            CareHeader(module: .apps, subtitle: subtitle,
                    busy: care.loadingApps, search: filter == .leftovers ? nil : $query,
                    action: ("Rescan", { care.orphans = nil; care.receipts = nil; care.appCopies = nil; Task { await care.loadApps() } }))
             filters
@@ -71,7 +77,7 @@ struct ApplicationsView: View {
                         if let n = count(f) {
                             Text("\(n)")
                                 .font(.caption2.monospacedDigit().weight(.bold))
-                                .foregroundStyle(filter == f ? Color.white : Color.white.opacity(0.5))
+                                .foregroundStyle(filter == f ? Color.white : Color.white.opacity(0.76))
                         }
                     }
                     .font(.callout)
@@ -79,7 +85,7 @@ struct ApplicationsView: View {
                     .fixedSize()
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .foregroundStyle(filter == f ? Color.white : Color.white.opacity(0.65))
+                    .foregroundStyle(filter == f ? Color.white : Color.white.opacity(0.82))
                     .background(RoundedRectangle(cornerRadius: 7).fill(filter == f ? Theme.selected : .clear))
                     .contentShape(Rectangle())
                 }

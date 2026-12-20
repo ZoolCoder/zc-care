@@ -54,9 +54,7 @@ private struct Header: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: 32, height: 32)
+            GlassIcon(.brand, size: 34)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text("ZC Care").font(.headline)
@@ -696,7 +694,7 @@ private struct AppIcon: View {
 
 // MARK: Health
 
-private struct HealthTab: View {
+struct HealthTab: View {
     let store: Store
 
     var body: some View {

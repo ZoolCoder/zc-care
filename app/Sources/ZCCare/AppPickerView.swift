@@ -49,6 +49,7 @@ struct AppPickerView: View {
 
     private var header: some View {
         VStack(spacing: 6) {
+            GlassIcon(.apps, size: 46)
             Text(phase == .done ? "Make the most of them" : "Choose your apps").font(.system(size: 24, weight: .bold))
             Text(phase == .done
                  ? "A few keys and commands to start with. The guide link opens the whole page in the manual."

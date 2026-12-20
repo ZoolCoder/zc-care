@@ -15,7 +15,7 @@ struct PerformanceView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            CareHeader(title: "Performance", subtitle: care.startup.count == 1 ? "1 item starts with your session" : "\(care.startup.count) items start with your session",
+            CareHeader(module: .performance, subtitle: care.startup.count == 1 ? "1 item starts with your session" : "\(care.startup.count) items start with your session",
                    action: ("Rescan", { Task { await care.loadAgents() } }))
             Picker("Show", selection: $part) {
                 ForEach(Part.allCases, id: \.self) { Text(label($0)) }
@@ -30,10 +30,12 @@ struct PerformanceView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     if shows(.maintenance) {
                     CareSection("Maintenance") {
-                        ForEach(care.maintenance) { task in
+                        let due = Maintenance.due(care.maintenance, log: care.store.activity)
+                        ForEach(due + care.maintenance.filter { !due.contains($0) }) { task in
                             CareRow(icon: SymbolTile(symbol: task.symbol, colors: Tint.violet, size: 32),
-                                title: task.title, detail: task.detail, value: task.admin ? "Needs password" : "") {
+                                title: task.title, detail: task.detail, value: task.admin ? "Needs password" : "", flag: due.contains(task) ? "Due" : nil) {
                                 Button("Run") { Task { await care.run(task) } }
+                                    .accessibilityLabel("Run \(task.title)")
                                     .controlSize(.small)
                                     .disabled(care.store.busy != nil)
                             }

@@ -42,6 +42,7 @@ if [[ -n ${CLI:-} ]]; then
 fi
 # The icons icon/make-icon.swift draws from the ZoolCoder mark.
 cp "$here"/Resources/AppIcon.icns "$here"/Resources/MenuBarMark.pdf "$out/Contents/Resources/"
+cp -R "$here/Sources/ZCCare/GlassIcons" "$out/Contents/Resources/"
 cat >"$out/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

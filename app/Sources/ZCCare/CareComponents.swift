@@ -21,42 +21,59 @@ extension View {
     func gatedOnBusy(_ store: Store) -> some View { disabled(store.busy != nil) }
 }
 
-/// A big glass card, as Smart Care draws its results.
-struct Glass: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .padding(18)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(RoundedRectangle(cornerRadius: 20)
-                .fill(LinearGradient(colors: [Color.white.opacity(0.13), Color.white.opacity(0.05)],
-                                     startPoint: .top, endPoint: .bottom)))
-            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.white.opacity(0.13)))
+/// Keep the colored light behind the artwork and the leading text legible.
+struct GlassSurface: View {
+    var tint: Color = .clear
+    var selected = false
+    var radius: CGFloat = 20
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let solid = opaque || contrast == .increased
+        ZStack {
+            if solid { shape.fill(Theme.sidebar) }
+            shape.fill(LinearGradient(colors: [.white.opacity(selected ? 0.055 : 0.16), .white.opacity(0.06)],
+                                      startPoint: .topLeading, endPoint: .bottomTrailing))
+            shape.fill(LinearGradient(colors: [tint.opacity(selected ? 0.50 : 0.08), tint.opacity(selected ? 0.82 : 0.18)],
+                                      startPoint: .bottomLeading, endPoint: .topTrailing))
+            if selected {
+                shape.fill(LinearGradient(colors: [.white.opacity(0.09), .clear, Theme.floor.opacity(0.24)],
+                                          startPoint: .top, endPoint: .bottom))
+            }
+            shape.strokeBorder(LinearGradient(colors: [.white.opacity(solid ? 0.65 : selected ? 0.5 : 0.27),
+                                                       .white.opacity(solid ? 0.35 : 0.1), .white.opacity(0.24)],
+                                              startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+        .allowsHitTesting(false)
     }
 }
 
-/// The round button at the bottom of a module, in its tint.
-struct RoundButton: View {
-    let title: String
-    var colors = Tint.pink
-    var working = false
-    let action: () -> Void
-    @State private var over = false
+struct Glass: ViewModifier {
+    func body(content: Content) -> some View {
+        content.padding(18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(GlassSurface())
+    }
+}
 
-    var body: some View {
-        Button(action: action) {
-            ZStack {
-                Circle().fill(Color.white.opacity(0.12)).frame(width: 96, height: 96)
-                Circle()
-                    .fill(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
-                    .frame(width: 80, height: 80)
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.35)))
-                    .shadow(color: (colors.last ?? .clear).opacity(over ? 0.8 : 0.5), radius: over ? 18 : 12)
-                Text(title).font(.headline).foregroundStyle(.white).spinning(working)
-            }
-            .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .onHover { over = $0 }
+struct AuroraAction: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 19, weight: .semibold))
+            .foregroundStyle(Theme.floor)
+            .frame(minWidth: 200, minHeight: 50)
+            .padding(.horizontal, 28)
+            .background(Capsule(style: .circular).fill(LinearGradient(colors: [Theme.hex(0xF0DFFF), Theme.hex(0xC7A1FA)],
+                                                       startPoint: .top, endPoint: .bottom)))
+            .overlay(Capsule(style: .circular).strokeBorder(.white.opacity(0.55)))
+            .clipShape(Capsule(style: .circular))
+            .shadow(color: Theme.violet.opacity(enabled ? 0.28 : 0), radius: 17, y: 4)
+            .opacity(enabled ? configuration.isPressed ? 0.75 : 1 : 0.52)
+            .contentShape(Capsule(style: .circular))
     }
 }
 
@@ -81,7 +98,7 @@ extension View {
 }
 
 struct CareHeader: View {
-    let title: String
+    let module: Care.Module
     let subtitle: String
     var busy = false
     var search: Binding<String>?
@@ -90,9 +107,10 @@ struct CareHeader: View {
     var stop: (() -> Void)?
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(spacing: 12) {
+            GlassIcon(module.art, size: 50, fallback: module.symbol)
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.largeTitle.weight(.bold))
+                Text(module.rawValue).font(.system(size: 26, weight: .bold))
                 Text(subtitle).font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
@@ -115,7 +133,7 @@ struct CareHeader: View {
                 }
             }
         }
-        .padding(.top, 40)
+        .padding(.top, 32)
         .padding(.horizontal, 28)
         .padding(.bottom, 14)
     }
@@ -142,8 +160,8 @@ struct Toast: View {
         .font(.callout)
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(Capsule().fill(.ultraThinMaterial))
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12)))
+        .background(Capsule(style: .circular).fill(.ultraThinMaterial))
+        .overlay(Capsule(style: .circular).strokeBorder(Color.white.opacity(0.12)))
         .opacity(store.busy == nil && store.message == nil ? 0 : 1)
         .frame(maxWidth: 560)
     }
@@ -241,8 +259,7 @@ struct CareSection<Content: View>: View {
             VStack(alignment: .leading, spacing: 0) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(6)
-                .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.card))
-                .overlay(RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(Theme.rim))
+                .modifier(Card())
         }
     }
 }
@@ -277,7 +294,7 @@ struct CareRow<Icon: View, Actions: View>: View {
                     if let flag {
                         Text(flag).font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Capsule().fill(flagColor.opacity(0.25)))
+                            .background(Capsule(style: .circular).fill(flagColor.opacity(0.25)))
                             .foregroundStyle(flagColor)
                             .fixedSize()
                     }

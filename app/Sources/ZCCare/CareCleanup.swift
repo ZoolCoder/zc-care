@@ -9,22 +9,22 @@ struct CleanupView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            CareHeader(title: "Cleanup", subtitle: "Caches, logs, build output and what AI tools leave behind",
+            CareHeader(module: .cleanup, subtitle: "Caches, logs, build output and what AI tools leave behind",
                    busy: care.monitor.scanning || care.scanningAI || care.scanningCleanup,
                    action: ("Rescan", { Task { await care.enter(.cleanup) } }))
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("There are \(Store.bytes(care.junk + care.aiBeyondJunk)) of junk files on your Mac.")
+                    Text("\(Store.bytes(care.junk + care.aiBeyondJunk)) to clean")
                         .font(.system(size: 26, weight: .semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                     HStack(spacing: 14) {
                         ResultCard(title: "System Junk", symbol: "trash.fill", colors: Tint.green,
-                                   figure: Store.bytes(care.junk), detail: "Caches, logs and build output",
+                                   figure: care.junk == 0 ? "All clear" : Store.bytes(care.junk), detail: "Caches, logs and build output",
                                    working: care.monitor.scanning && care.junk == 0,
                                    link: care.junk > 0 && care.store.busy == nil ? ("Clean All", { Task { await care.cleanAll() } }) : nil)
                         ResultCard(title: "AI Clutter", symbol: "brain.head.profile", colors: Tint.violet,
-                                   figure: Store.bytes(care.ai), detail: "Temp files, old versions, caches and logs of AI tools",
+                                   figure: care.ai == 0 ? "All clear" : Store.bytes(care.ai), detail: "Temp files, old versions, caches and logs of AI tools",
                                    working: care.scanningAI && care.ai == 0,
                                    link: care.ai > 0 && care.store.busy == nil ? ("Clean All", { Task { await care.cleanAI(care.aiJunk) } }) : nil)
                     }
@@ -310,7 +310,7 @@ struct CloudCleanupView: View {
     var body: some View {
         let scans = care.cloud ?? []
         VStack(spacing: 0) {
-            CareHeader(title: "Cloud Cleanup", subtitle: subtitle(scans), busy: care.scanningCloud || care.store.busy != nil,
+            CareHeader(module: .cloud, subtitle: subtitle(scans), busy: care.scanningCloud || care.store.busy != nil,
                    action: ("Rescan", { Task { await care.scanCloud() } }))
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {

@@ -22,6 +22,29 @@ import Testing
         #expect(selection.stages(junk: [:], ai: [], packages: []).isEmpty)
     }
 
+    @Test func incompletePackageChecksNeverOfferAnUpgrade() {
+        #expect(Snapshot().reviewablePackages == [])
+        #expect(Snapshot(outdated: [package], errors: ["doctor: incomplete"]).reviewablePackages == [package])
+        for error in ["status: unavailable", "list: packages: failed"] {
+            #expect(Snapshot(outdated: [package], errors: [error]).reviewablePackages == nil)
+        }
+    }
+
+    @MainActor @Test func stopAtEachDeclinedStage() async {
+        let selection = SmartSelection()
+        let ai = AIJunk(tool: "Tool", kind: "Logs", paths: [], size: 42)
+        let work = selection.stages(junk: ["logs": 2], ai: [ai], packages: [package])
+        for index in work.indices {
+            var called: [SmartSelection.Stage] = []
+            let finished = await selection.review(current: { work }) { stage in
+                called.append(stage)
+                return stage != work[index]
+            }
+            #expect(!finished)
+            #expect(called == Array(work[...index]))
+        }
+    }
+
     @MainActor @Test func interruptAndRevalidate() async {
         let selection = SmartSelection()
         let ai = AIJunk(tool: "Tool", kind: "Logs", paths: [], size: 42)

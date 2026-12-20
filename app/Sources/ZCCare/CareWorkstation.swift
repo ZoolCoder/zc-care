@@ -15,7 +15,7 @@ struct MyWorkstation: View {
         let store = care.store
         let targets = store.snapshot?.targets ?? []
         VStack(spacing: 0) {
-            CareHeader(title: "My Workstation", subtitle: "What your config declares, and what is in place right now",
+            CareHeader(module: .workstation, subtitle: "What your config declares, and what is in place right now",
                    busy: store.loadingWorkstation,
                    action: ("Refresh", { Task { await refresh(store) } }))
             if let error = failure {

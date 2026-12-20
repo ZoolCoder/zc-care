@@ -16,7 +16,7 @@ struct SpaceLensView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            CareHeader(title: "Space Lens", subtitle: subtitle, busy: care.scanningSpace,
+            CareHeader(module: .spaceLens, subtitle: subtitle, busy: care.scanningSpace,
                    action: (care.space == nil ? "Scan" : "Rescan", { Task { await care.scanSpace() } }),
                    stop: care.stopSpaceScan)
             Picker("Show", selection: $part) {
@@ -117,7 +117,7 @@ struct SpaceLensView: View {
             } else {
                 VStack(spacing: 14) {
                     Spacer()
-                    HeroArt(symbol: "chart.pie.fill", colors: Tint.blue, size: 110)
+                    GlassIcon(.spaceLens, size: 138)
                     Text(care.scanningSpace ? "Measuring your home folder…" : "See what fills your home folder")
                         .font(.title2.weight(.bold))
                     Text("Space Lens reads every folder; it takes a few minutes, and the result is kept.")

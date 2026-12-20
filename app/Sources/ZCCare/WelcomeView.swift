@@ -12,9 +12,9 @@ struct WelcomeView: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 10) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 72, height: 72)
+                GlassIcon(.brand, size: 72)
                 Text("Welcome to ZC Care").font(.system(size: 28, weight: .bold))
-                Text("Smart Care for this Mac and its zc-care config. It lives in the menu bar; nothing changes without your yes.")
+                Text("Check your Mac, review updates and manage your setup from the menu bar. You confirm each change.")
                     .font(.callout).foregroundStyle(.white.opacity(0.75))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -63,7 +63,7 @@ struct WelcomeView: View {
             HStack {
                 Button("Later", action: close).keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Start Smart Care", action: start).keyboardShortcut(.defaultAction)
+                Button("Start Smart Care", action: start).buttonStyle(AuroraAction()).keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 32)
             .padding(.bottom, 24)

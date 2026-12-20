@@ -60,6 +60,7 @@ struct SetupView: View {
 
     private var header: some View {
         VStack(spacing: 6) {
+            GlassIcon(.brand, size: 46)
             Text(title.0).font(.system(size: 26, weight: .bold))
             Text(title.1).font(.callout).foregroundStyle(.white.opacity(0.75))
                 .multilineTextAlignment(.center)

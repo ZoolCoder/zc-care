@@ -1,32 +1,22 @@
 import AppKit
 import SwiftUI
 
-/// Midnight: navy surfaces in every module, cyan for what acts, and
-/// colour elsewhere only where it means something: green fine, amber look,
-/// red risky. Dark mode whatever the system's is.
+/// Aurora Native. Semantic colors stay independent of the module's light.
 enum Theme {
-    static let accent = hex(0x42C8F5)
-    static let warning = hex(0xF5B544)
-    static let good = hex(0x28D99A)
-    static let bad = hex(0xFF647A)
-    static let violet = hex(0x8D6BFF)
-    /// The window's floor and the sidebar's, a step lighter.
-    static let floor = hex(0x080F2B)
-    static let sidebar = hex(0x10183D)
-    static let selected = hex(0x393B82)
-    static let card = hex(0x182348).opacity(0.86)
-    static let rim = hex(0x29396F)
-    static let divider = hex(0x26345C)
-    static let radius: CGFloat = 12
+    static let accent = hex(0xD4BBFF)
+    static let warning = hex(0xFFBF68)
+    static let good = hex(0x62EDC5)
+    static let bad = hex(0xFF8199)
+    static let violet = hex(0xA98AFF)
+    static let floor = hex(0x100E27)
+    static let sidebar = hex(0x211731)
+    static let selected = hex(0x7450A9)
+    static let card = hex(0x302847).opacity(0.76)
+    static let rim = Color.white.opacity(0.13)
+    static let divider = Color.white.opacity(0.14)
+    static let radius: CGFloat = 15
 
-    /// The panel's floor, laid behind everything once.
-    static var background: some View {
-        ZStack {
-            LinearGradient(colors: [sidebar, floor], startPoint: .top, endPoint: .bottom)
-            RadialGradient(colors: [violet.opacity(0.18), .clear], center: .topLeading, startRadius: 0, endRadius: 380)
-        }
-        .drawingGroup()
-    }
+    static var background: some View { Aurora() }
 
     static func hex(_ rgb: UInt32) -> Color {
         Color(red: Double(rgb >> 16 & 0xFF) / 255, green: Double(rgb >> 8 & 0xFF) / 255, blue: Double(rgb & 0xFF) / 255)
@@ -34,7 +24,7 @@ enum Theme {
 }
 
 extension View {
-    /// Dark scheme, cyan tint and pill buttons for the whole panel.
+    /// Dark scheme, lavender tint and pill buttons for the whole panel.
     func themed() -> some View {
         environment(\.colorScheme, .dark)
             .tint(Theme.accent)
@@ -46,12 +36,14 @@ extension View {
 /// A glass card: the tiles, the protection card, the recommendation.
 struct Card: ViewModifier {
     var selected = false
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
         content
-            .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.card))
+            .background(RoundedRectangle(cornerRadius: Theme.radius).fill(opaque || contrast == .increased ? Theme.sidebar : Theme.card))
             .overlay(RoundedRectangle(cornerRadius: Theme.radius)
-                .strokeBorder(selected ? Theme.accent.opacity(0.8) : Theme.rim))
+                .strokeBorder(selected ? Theme.accent : contrast == .increased ? .white.opacity(0.55) : Theme.rim))
     }
 }
 
@@ -74,14 +66,22 @@ struct SymbolTile: View {
     var size: CGFloat = 28
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size * 0.27)
-        Image(systemName: symbol)
+        if size >= 28, let art = Artwork.matching(symbol) {
+            GlassIcon(art, size: size, fallback: symbol)
+        } else {
+            tile
+        }
+    }
+
+    private var tile: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.31)
+        return Image(systemName: symbol)
             .font(.system(size: size * 0.48, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: size, height: size)
             .background(shape.fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)))
-            .overlay(shape.strokeBorder(Color.white.opacity(0.2)))
-            .shadow(color: (colors.last ?? .clear).opacity(0.45), radius: size / 7, y: 1)
+            .overlay(shape.strokeBorder(Color.white.opacity(0.35)))
+            .shadow(color: (colors.last ?? .clear).opacity(0.22), radius: size / 8, y: 1)
     }
 }
 
@@ -146,7 +146,7 @@ struct PillButtonStyle: ButtonStyle {
     }
 }
 
-/// A cyan text link, such as a tile's Free Up.
+/// A tinted text link, such as a tile's Free Up.
 struct LinkButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
 

@@ -499,8 +499,7 @@ final class Care {
     private(set) var reviewing = false
 
     var smartPackages: [Item]? {
-        guard let snapshot = store.snapshot, !snapshot.updatesUnknown, store.setupProblem == nil else { return nil }
-        return snapshot.outdated
+        store.setupProblem == nil ? store.snapshot?.reviewablePackages : nil
     }
 
     var smartBusy: Bool {
@@ -517,16 +516,25 @@ final class Care {
     func run() async {
         guard !smartBusy, scannedAt != nil, !selectedStages.isEmpty else { return }
         reviewing = true
+        store.message = nil
         defer { reviewing = false }
         let permanent = store.deletesPermanently
+        var completedSteps = 0
         let ok = await selection.review(current: { self.selectedStages }) { stage in
             guard store.busy == nil, !scanning, !monitor.scanning, !scanningAI, !store.refreshing,
                   permanent == store.deletesPermanently else { return false }
             switch stage {
             case .junk:
-                return await store.cleanAll()
+                guard await store.cleanAll() else { return false }
+                // Cleared cache folders may also have supplied AI results.
+                // Refresh those paths before checking the remaining stages.
+                if !aiJunk.isEmpty { await scanAI() }
+                completedSteps += 1
+                return true
             case .ai(let items):
-                return await cleanAI(items)
+                guard await cleanAI(items) else { return false }
+                completedSteps += 1
+                return true
             case .packages:
                 // Last step. The package manager presents the actual plan
                 // and reports its own cancellation, failure or completion.
@@ -534,7 +542,8 @@ final class Care {
             }
         }
         if !ok, store.message?.failed != true {
-            store.message = Store.Message(text: "Review stopped. Check the remaining items before continuing.", failed: false)
+            let detail = completedSteps > 0 ? "See My Activity for completed work." : "No changes were made."
+            store.message = Store.Message(text: "Review stopped. " + detail, failed: false)
         }
     }
 

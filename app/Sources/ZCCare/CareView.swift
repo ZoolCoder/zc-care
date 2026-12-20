@@ -31,7 +31,7 @@ final class CareWindow: NSObject, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
-        // Shorter than this cuts off Settings in the sidebar and Smart Care's Run.
+        // Keep Settings and the Smart Care review action reachable.
         window.minSize = NSSize(width: 900, height: 660)
         let host = NSHostingController(rootView: CareView(care: care))
         // The window keeps the size its owner gives it, whatever a module holds.
@@ -46,37 +46,38 @@ final class CareWindow: NSObject, NSWindowDelegate {
 
 struct CareView: View {
     @Bindable var care: Care
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 0) {
             Sidebar(care: care)
-            ZStack(alignment: .bottom) {
-                VStack(spacing: 0) {
-                    if care.store.accessLost { AccessLostBanner(store: care.store) }
-                    Group {
-                        if care.showsIntro(care.module) {
-                            ModuleIntro(care: care, module: care.module)
-                        } else {
-                            switch care.module {
-                            case .smartCare: SmartCareView(care: care)
-                            case .cleanup: CleanupView(care: care)
-                            case .clutter: ClutterView(care: care)
-                            case .developer: DeveloperView(care: care)
-                            case .apps: ApplicationsView(care: care)
-                            case .performance: PerformanceView(care: care)
-                            case .protection: ProtectionView(care: care)
-                            case .spaceLens: SpaceLensView(care: care)
-                            case .cloud: CloudCleanupView(care: care)
-                            case .workstation: MyWorkstation(care: care)
-                            case .tools: MyTools(care: care)
-                            case .activity: MyActivity(care: care)
-                            }
+            VStack(spacing: 0) {
+                if care.store.accessLost { AccessLostBanner(store: care.store) }
+                Group {
+                    if care.showsIntro(care.module) {
+                        ModuleIntro(care: care, module: care.module)
+                    } else {
+                        switch care.module {
+                        case .smartCare: SmartCareView(care: care)
+                        case .cleanup: CleanupView(care: care)
+                        case .clutter: ClutterView(care: care)
+                        case .developer: DeveloperView(care: care)
+                        case .apps: ApplicationsView(care: care)
+                        case .performance: PerformanceView(care: care)
+                        case .protection: ProtectionView(care: care)
+                        case .spaceLens: SpaceLensView(care: care)
+                        case .cloud: CloudCleanupView(care: care)
+                        case .workstation: MyWorkstation(care: care)
+                        case .tools: MyTools(care: care)
+                        case .activity: MyActivity(care: care)
                         }
                     }
-                    // minHeight 0: a module taller than the window must not push the window's content.
-                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
                 }
-                Toast(store: care.store).padding(.bottom, 14)
+                // minHeight 0: a module taller than the window must not push the window's content.
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
+                if care.store.busy != nil || care.store.message != nil {
+                    Toast(store: care.store).padding(.bottom, 10)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -88,8 +89,8 @@ struct CareView: View {
         }
         .tint(Theme.accent)
         .buttonStyle(PillButtonStyle())
-        .background(CareBackground(look: care.module.look).ignoresSafeArea())
-        .animation(.easeInOut(duration: 0.35), value: care.module)
+        .background(Aurora(module: care.module, vivid: care.showsIntro(care.module)))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: care.module)
         .ignoresSafeArea()
     }
 }
@@ -115,20 +116,6 @@ private struct AccessLostBanner: View {
         .padding(.vertical, 10)
         .background(Theme.warning.opacity(0.12))
         .padding(.top, 28)
-    }
-}
-
-/// The same navy floor in every module; the module's colour shows only
-/// as a faint light from the top right.
-private struct CareBackground: View {
-    let look: ModuleLook
-
-    var body: some View {
-        ZStack {
-            LinearGradient(colors: [Theme.floor, Theme.hex(0x0C1538)], startPoint: .topLeading, endPoint: .bottomTrailing)
-            RadialGradient(colors: [look.glow.opacity(0.10), .clear], center: .topTrailing, startRadius: 0, endRadius: 560)
-        }
-        .drawingGroup()
     }
 }
 
@@ -208,21 +195,24 @@ private func rgb(_ r: Double, _ g: Double, _ b: Double) -> Color { Color(red: r,
 private struct Sidebar: View {
     @Bindable var care: Care
 
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
-                BrandMark.image(size: 22).foregroundStyle(.white)
-                Text("ZC Care").font(.title3.weight(.bold))
+                GlassIcon(.brand, size: 28)
+                Text("ZC Care").font(.system(size: 17, weight: .bold))
             }
             .padding(.horizontal, 10)
-            .padding(.top, 44)
-            .padding(.bottom, 18)
+            .padding(.top, 34)
+            .padding(.bottom, 14)
             ForEach(Array(Care.Module.modules.enumerated()), id: \.element) { i, m in
+                if m == .developer { Divider().padding(.vertical, 5) }
                 row(m, key: KeyEquivalent(Character("\(i + 1)")))
             }
-            Spacer().frame(height: 14)
             ForEach(Care.Module.extras) { row($0) }
-            Spacer()
+            Spacer(minLength: 4)
+            Divider().padding(.vertical, 4)
             SidebarRow(title: "Menu Panel", symbol: "menubar.rectangle", badge: nil, selected: false) {
                 NSApp.sendAction(#selector(AppDelegate.showPanel), to: nil, from: nil)
             }
@@ -232,15 +222,15 @@ private struct Sidebar: View {
         }
         .padding(10)
         .padding(.bottom, 8)
-        .frame(width: 210)
+        .frame(width: 196)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(Theme.sidebar.ignoresSafeArea())
+        .background(opaque ? Theme.sidebar : Color.white.opacity(0.065))
         .overlay(alignment: .trailing) { Rectangle().fill(Theme.divider).frame(width: 1) }
     }
 
     /// The first nine modules open with ⌘1 to ⌘9, as tabs do.
     private func row(_ m: Care.Module, key: KeyEquivalent? = nil) -> some View {
-        SidebarRow(title: m.rawValue, symbol: m.symbol, tint: m.look.tint, badge: badge(m), selected: care.module == m) {
+        SidebarRow(title: m.rawValue, symbol: m.symbol, badge: badge(m), selected: care.module == m) {
             care.module = m
         }
         .keyboardShortcut(key.map { KeyboardShortcut($0) })
@@ -275,7 +265,6 @@ private struct Sidebar: View {
 private struct SidebarRow: View {
     let title: String
     let symbol: String
-    var tint: [Color]?
     let badge: String?
     let selected: Bool
     let action: () -> Void
@@ -284,26 +273,21 @@ private struct SidebarRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                if selected, let tint {
-                    SymbolTile(symbol: symbol, colors: tint, size: 22).frame(width: 20)
-                } else {
-                    Image(systemName: symbol).frame(width: 20)
-                }
-                Text(title).lineLimit(1).layoutPriority(1)
-                    .frame(height: 22) // the selected row's tile, so rows hold still
-                Spacer(minLength: 4)
-                if let badge {
-                    Text(badge).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
-                }
+                Image(systemName: symbol.replacingOccurrences(of: ".fill", with: "")).frame(width: 20)
+                Text(title).lineLimit(1).frame(height: 22)
+                Spacer(minLength: 0)
             }
-            .font(.callout.weight(selected ? .semibold : .regular))
+            .font(.system(size: 14, weight: selected ? .semibold : .regular))
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 8)
                 .fill(selected ? Theme.selected : Color.white.opacity(over ? 0.07 : 0)))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.white.opacity(selected ? 0.16 : 0)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(badge.map { "\(title), \($0)" } ?? title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .onHover { over = $0 }
         .help(badge.map { "\(title): \($0)" } ?? title)
     }

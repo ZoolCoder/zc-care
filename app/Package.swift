@@ -9,7 +9,7 @@ let package = Package(
         // Everything that does not draw: the CLI's JSON, running it, and what
         // needs attention. The tests cover this part.
         .target(name: "ZCCareCore"),
-        .executableTarget(name: "ZCCare", dependencies: ["ZCCareCore"]),
+        .executableTarget(name: "ZCCare", dependencies: ["ZCCareCore"], resources: [.copy("GlassIcons")]),
         .testTarget(name: "ZCCareCoreTests", dependencies: ["ZCCareCore"]),
     ]
 )

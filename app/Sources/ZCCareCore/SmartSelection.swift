@@ -33,3 +33,11 @@ public struct SmartSelection: Sendable {
         return true
     }
 }
+
+extension Snapshot {
+    /// Only the packages represented by the upgrade plan. Separate app
+    /// feeds are reviewed individually in Applications.
+    public var reviewablePackages: [Item]? {
+        updatesUnknown || statusError != nil ? nil : outdated
+    }
+}

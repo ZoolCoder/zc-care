@@ -87,9 +87,16 @@ struct SettingsView: View {
     @State private var fullDisk = Access.fullDisk
     @State private var confirmsDelete = false
 
+    private func heading(_ title: String, _ art: Artwork) -> some View {
+        HStack(spacing: 7) {
+            GlassIcon(art, size: 23)
+            Text(title).font(.headline)
+        }
+    }
+
     var body: some View {
         Form {
-            Section("General") {
+            Section(header: heading("General", .brand)) {
                 Toggle("Open ZC Care at login", isOn: $store.opensAtLogin)
                 Toggle("Open the panel with ⌃⌥Z", isOn: $store.hotkey)
                 Toggle("Notify me when something needs attention", isOn: $store.notifies)
@@ -113,7 +120,7 @@ struct SettingsView: View {
                         }))
                 }
             } header: {
-                Text("Menu Bar")
+                heading("Menu Bar", .workstation)
             } footer: {
                 Text("Read every two seconds from macOS itself, with nothing else running.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -152,7 +159,7 @@ struct SettingsView: View {
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Section("Cleanup") {
+            Section(header: heading("Cleanup", .cleanup)) {
                 Toggle("Delete permanently instead of moving to the Trash", isOn: Binding(
                     get: { store.deletesPermanently },
                     set: { on in
@@ -163,7 +170,7 @@ struct SettingsView: View {
                      : "Cleanups go to the Trash and can be put back from My Activity. Space frees once the Trash is emptied.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Smart Care") {
+            Section(header: heading("Smart Care", .smartCare)) {
                 Toggle("Scan every week", isOn: $store.weeklyScan)
                 Text("The weekly scan only looks and notifies; nothing is cleaned without you. It waits until the Mac is on power and not in Low Power Mode.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -171,7 +178,7 @@ struct SettingsView: View {
                 Text("Homebrew cleanup, Docker prune and Open With repair, without a question each time. None needs a password; Docker's prune deletes for good. It waits like the scan does.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Full Disk Access") {
+            Section(header: heading("Full Disk Access", .protection)) {
                 HStack {
                     Label(fullDisk ? "Granted" : "Not granted",
                           systemImage: fullDisk ? "checkmark.circle.fill" : "exclamationmark.circle")
@@ -182,7 +189,7 @@ struct SettingsView: View {
                 Text("Lets ZC Care list privacy permissions and read Safari's history and caches.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Config") {
+            Section(header: heading("Config", .developer)) {
                 LabeledContent("File") {
                     Text(store.configPath.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "None")
                         .lineLimit(1).truncationMode(.middle)
@@ -220,14 +227,14 @@ struct SettingsView: View {
                 }
                 Button("Add…", action: addToIgnoreList)
             } header: {
-                Text("Ignore List")
+                heading("Ignore List", .clutter)
             } footer: {
                 Text("ZC Care never lists, cleans or trashes these, nor anything inside them.")
                     .font(.caption).foregroundStyle(.secondary)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Section("Health Checks") {
+            Section(header: heading("Health Checks", .complete)) {
                 LabeledContent("Ignored", value: "\(store.ignored.count)")
                 Button("Stop Ignoring All", action: store.unignoreAll).disabled(store.ignored.isEmpty)
             }

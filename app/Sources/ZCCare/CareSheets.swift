@@ -75,7 +75,10 @@ struct ReviewSheet: View {
         let review = prompt.body
         let total = review.items.reduce(0) { $0 + $1.size }
         VStack(alignment: .leading, spacing: 12) {
-            Text(review.title).font(.title3.weight(.semibold))
+            HStack {
+                GlassIcon(.search, size: 36)
+                Text(review.title).font(.title3.weight(.semibold))
+            }
             Text("\(Store.counted(review.items.count, "item")), \(Store.bytes(total))" + (review.note.map { ". " + $0 } ?? ""))
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -126,7 +129,10 @@ struct QuitSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Quit \(Store.counted(running.count, "app")) to \(prompt.body.toDo)?").font(.title3.weight(.semibold))
+            HStack(spacing: 10) {
+                GlassIcon(.apps, size: 34)
+                Text("Quit \(Store.counted(running.count, "app")) to \(prompt.body.toDo)?").font(.title3.weight(.semibold))
+            }
             Text("They keep files the change needs. Quit saves your work the usual way; Force Quit ends an app at once and loses unsaved work.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -185,9 +191,11 @@ struct CompletionSheet: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Image(systemName: log.allDone ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .font(.system(size: 44))
-                .foregroundStyle(log.allDone ? Theme.good : Theme.warning)
+            if log.allDone {
+                GlassIcon(.complete, size: 54, fallback: "checkmark.circle.fill")
+            } else {
+                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 44)).foregroundStyle(Theme.warning)
+            }
             Text(log.allDone ? "\(log.title): done" : "\(log.title): \(Store.counted(log.failed.count, "item")) stayed")
                 .font(.title3.weight(.semibold))
             Text(log.summary).font(.callout).foregroundStyle(.secondary)

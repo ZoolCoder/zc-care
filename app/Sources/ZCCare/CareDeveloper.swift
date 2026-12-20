@@ -11,7 +11,7 @@ struct DeveloperView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            CareHeader(title: "Developer", subtitle: subtitle, busy: care.scanningDeveloper,
+            CareHeader(module: .developer, subtitle: subtitle, busy: care.scanningDeveloper,
                    action: ("Rescan", { Task { await care.scanDeveloper() } }))
             ScrollView {
                 SectionStack(spacing: 18) {
@@ -130,7 +130,7 @@ struct DeveloperView: View {
     }
 
     private var activeBuilds: some View {
-        CareSection("Largest Folders of Projects in Use") {
+        CareSection("Active projects · View only") {
             ForEach(care.activeBuilds) { folder in
                 CareRow(icon: SymbolTile(symbol: "shippingbox.fill", colors: Tint.gray, size: 32),
                     title: folder.url.deletingLastPathComponent().lastPathComponent + "/" + folder.name,

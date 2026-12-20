@@ -20,21 +20,10 @@ struct ClutterView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            CareHeader(title: "My Clutter", subtitle: subtitle,
+            CareHeader(module: .clutter, subtitle: subtitle,
                    busy: care.scanningFiles || care.findingDuplicates, action: ("Rescan", { Task { await care.scanFiles() } }))
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    CareSection("Large Files") {
-                        if care.largeFiles.isEmpty {
-                            empty(care.spotlightOff ? Self.needsSpotlight : "No file over \(Store.bytes(Care.largeFile)) outside Library.")
-                        } else {
-                            largeFilter
-                            if shownLarge.isEmpty {
-                                Text("None match.").foregroundStyle(.secondary).padding(10)
-                            }
-                        }
-                        FileList(care: care, files: shownLarge) { files in Task { await care.trashFiles(files, title: "Large Files") } }
-                    }
                     CareSection("Duplicates") {
                         if care.duplicates.isEmpty {
                             empty(care.spotlightOff ? Self.needsSpotlight : "No two files over \(Store.bytes(Care.duplicateFile)) hold the same bytes.",
@@ -57,6 +46,17 @@ struct ClutterView: View {
                                 }
                             }
                         }
+                    }
+                    CareSection("Large Files") {
+                        if care.largeFiles.isEmpty {
+                            empty(care.spotlightOff ? Self.needsSpotlight : "No file over \(Store.bytes(Care.largeFile)) outside Library.")
+                        } else {
+                            largeFilter
+                            if shownLarge.isEmpty {
+                                Text("None match.").foregroundStyle(.secondary).padding(10)
+                            }
+                        }
+                        FileList(care: care, files: shownLarge) { files in Task { await care.trashFiles(files, title: "Large Files") } }
                     }
                     CareSection("Similar Images") {
                         if let groups = care.similar {

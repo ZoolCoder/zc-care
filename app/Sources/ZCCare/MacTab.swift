@@ -98,7 +98,7 @@ struct MacTab: View {
                 Text(monitor.model).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            LaptopArt()
+            GlassIcon(.workstation, size: 48)
         }
         .padding(.horizontal, 2)
     }
@@ -263,29 +263,6 @@ private struct Tile<Lines: View>: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
         .modifier(Card(selected: selected))
-    }
-}
-
-/// The Mac in the hero: a glossy cyan screen on a silver base.
-private struct LaptopArt: View {
-    var body: some View {
-        VStack(spacing: 0) {
-            RoundedRectangle(cornerRadius: 5)
-                .fill(LinearGradient(colors: [Color(red: 0.62, green: 0.93, blue: 1), Color(red: 0.24, green: 0.58, blue: 1)],
-                                     startPoint: .top, endPoint: .bottom))
-                .overlay(alignment: .top) {
-                    // The glare across the top of the screen.
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(LinearGradient(colors: [.white.opacity(0.45), .clear], startPoint: .top, endPoint: .center))
-                }
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color(white: 0.9), lineWidth: 2.5))
-                .frame(width: 54, height: 36)
-            UnevenRoundedRectangle(bottomLeadingRadius: 4, bottomTrailingRadius: 4)
-                .fill(LinearGradient(colors: [Color(white: 0.96), Color(red: 0.62, green: 0.72, blue: 0.9)],
-                                     startPoint: .top, endPoint: .bottom))
-                .frame(width: 68, height: 6)
-        }
-        .shadow(color: Theme.accent.opacity(0.55), radius: 12)
     }
 }
 

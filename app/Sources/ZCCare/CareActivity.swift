@@ -11,7 +11,7 @@ struct MyActivity: View {
     var body: some View {
         let log = care.store.activity
         VStack(spacing: 0) {
-            CareHeader(title: "My Activity",
+            CareHeader(module: .activity,
                    subtitle: log.since.map { "Since \($0.formatted(date: .abbreviated, time: .omitted))" }
                        ?? "What ZC Care cleans and runs shows here")
             ScrollView {
@@ -21,12 +21,12 @@ struct MyActivity: View {
                         StorageCleaned(log: log)
                     }
                     .frame(height: 260)
-                    AtAGlance(care: care)
                     HStack(alignment: .top, spacing: 14) {
-                        Recommendations(care: care)
                         Recent(store: care.store, log: log)
+                        Recommendations(care: care)
                     }
                     .frame(minHeight: 280)
+                    AtAGlance(care: care)
                 }
                 .padding(.horizontal, 28)
                 .padding(.bottom, 70)
@@ -44,7 +44,7 @@ private struct MacHealth: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Mac Health").font(.headline)
             HStack(spacing: 14) {
-                HeroArt(symbol: "macbook", colors: Tint.blue, size: 70)
+                GlassIcon(.workstation, size: 70)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(care.store.snapshot == nil && care.store.setupProblem == nil ? "…" : grade.rawValue).font(.title.weight(.bold)).foregroundStyle(grade.color)
                     Text(Host.current().localizedName ?? "This Mac").font(.callout)
