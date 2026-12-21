@@ -141,14 +141,14 @@ private struct ToolCard: View {
                 if tool.isNew && !saved {
                     Text("New").font(.caption2.weight(.bold))
                         .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(Capsule().fill(Color.white.opacity(0.18)))
+                        .background(Capsule().fill(Color.primary.opacity(0.18)))
                 }
                 Button(action: toggleSaved) {
                     Image(systemName: saved ? "bookmark.fill" : "bookmark")
                         .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(saved ? Theme.accent : .white.opacity(0.84))
+                        .foregroundStyle(saved ? Theme.accent : Color.primary.opacity(0.84))
                         .frame(width: 30, height: 30)
-                        .background(.white.opacity(0.08), in: Circle())
+                        .background(Color.primary.opacity(0.08), in: Circle())
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

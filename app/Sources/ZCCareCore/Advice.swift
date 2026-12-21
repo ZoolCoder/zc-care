@@ -98,3 +98,42 @@ extension Vitals {
         return Advice(title: "Your Mac is in great shape", body: "Nothing needs care right now.", action: .none)
     }
 }
+
+extension MacDetail {
+    /// The inspector's last button describes exactly where it will land.
+    public enum Destination: String, Sendable {
+        case smartCare = "Open Smart Care"
+        case protection = "Open Protection"
+        case cleanup = "Open Cleanup"
+        case memory = "View Processes by Memory"
+        case cpu = "View Processes by CPU"
+        case energy = "View Energy Activity"
+        case network = "Open Network Settings"
+        case displays = "Open Displays Settings"
+        case applications = "Open Applications"
+        case batterySettings = "Battery Settings"
+
+        public var settingsPane: String? {
+            switch self {
+            case .network: "com.apple.Network-Settings.extension"
+            case .displays: "com.apple.Displays-Settings.extension"
+            case .batterySettings: "com.apple.Battery-Settings.extension"
+            default: nil
+            }
+        }
+    }
+
+    public var destination: Destination {
+        switch self {
+        case .summary: .smartCare
+        case .protection: .protection
+        case .disk: .cleanup
+        case .memory: .memory
+        case .cpu: .cpu
+        case .battery: .energy
+        case .network: .network
+        case .devices: .displays
+        case .updates: .applications
+        }
+    }
+}

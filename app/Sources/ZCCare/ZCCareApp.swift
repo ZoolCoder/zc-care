@@ -7,12 +7,16 @@ struct ZCCareApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        MenuBarExtra {
-            PanelView(store: delegate.store)
-        } label: {
-            StatusLabel(store: delegate.store)
-        }
-        .menuBarExtraStyle(.window)
+        // AppKit owns the visible status button and windows. A windowless
+        // scene keeps SwiftUI’s standard app commands without opening an
+        // empty Settings window on launch.
+        MenuBarExtra("ZC Care", isInserted: .constant(false)) { EmptyView() }
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings…") { delegate.store.openSettings?() }
+                        .keyboardShortcut(",")
+                }
+            }
     }
 }
 
@@ -20,6 +24,7 @@ struct ZCCareApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store: Store
     private lazy var window = PanelWindow(store: store)
+    private var status: MenuStatusItem?
     private lazy var care = CareWindow(store: store)
     private lazy var hotkey = HotKey { [weak self] in self?.window.toggle() }
     private lazy var settings = HostWindow(title: "ZC Care Settings", size: NSSize(width: 480, height: 600)) { [unowned self] in
@@ -45,8 +50,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // MenuBarExtra is our only SwiftUI scene. The main AppKit window
-        // also needs a regular application in the Dock and app switcher.
+        let saved = UserDefaults.standard.string(forKey: AppAppearance.key) ?? ""
+        (AppAppearance(rawValue: saved) ?? .system).apply()
+        status = MenuStatusItem(store: store, panel: window)
         if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         let event = NSAppleEventManager.shared().currentAppleEvent
         let backgroundLaunch = event?.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil
@@ -54,7 +60,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let directLaunch = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool == true
             && !backgroundLaunch && event?.eventID != AEEventID(kAEGetURL)
         store.notifier.onOpen = { [weak self] id in self?.openAlert(id) }
-        store.openCare = { [weak self] in self?.care.show($0) }
+        store.openCare = { [weak self] module in
+            self?.window.closeForHandoff()
+            self?.care.show(module)
+        }
+        store.openInspectorDestination = { [weak self] destination in
+            guard let self, store.busy == nil else { return }
+            window.closeForHandoff()
+            care.showInspectorDestination(destination)
+        }
         store.openSettings = { [weak self] in self?.settings.show() }
         store.openApps = { [weak self] in self?.showApps() }
         store.openSetup = { [weak self] in self?.showSetup() }
@@ -226,54 +240,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         store.stop()
         care.care.stopSpaceScan()
-    }
-}
-
-/// The menu bar icon: the ZoolCoder mark, with a count when something needs
-/// attention, or ! when the CLI cannot run.
-struct StatusLabel: View {
-    let store: Store
-
-    var body: some View {
-        HStack(spacing: 2) {
-            Image(nsImage: BrandMark.template).accessibilityLabel("ZC Care")
-            if let title {
-                title.monospacedDigit()
-            }
-        }
-    }
-
-    /// The menu bar keeps one image and one text, so the attention count and
-    /// the readings picked in Settings share a single text.
-    private var title: Text? {
-        let count = store.attention
-        let flag = store.setupProblem != nil ? "!" : count > 0 ? "\(count)" : nil
-        let parts = (flag.map { [Text($0)] } ?? [])
-            + Store.BarStat.allCases.filter(store.barStats.contains).compactMap(reading)
-        guard let first = parts.first else { return nil }
-        return parts.dropFirst().reduce(first) { $0 + Text("  ") + $1 }
-    }
-
-    private func reading(_ stat: Store.BarStat) -> Text? {
-        let v = store.monitor.vitals
-        switch stat {
-        case .cpu:
-            return v.cpuLoad.map { Text("\(Image(systemName: "cpu")) \(Int(($0 * 100).rounded()))%") }
-        case .memory:
-            return v.memory.flatMap { m in
-                m.total > 0 ? Text("\(Image(systemName: "memorychip")) \(Int(m.used * 100 / m.total))%") : nil
-            }
-        case .disk:
-            return v.disk.map { Text("\(Image(systemName: "internaldrive")) \(Store.compact(Double($0.available)))") }
-        case .network:
-            return v.network.map {
-                Text("\(Image(systemName: "arrow.down")) \(Store.compact($0.down)) \(Image(systemName: "arrow.up")) \(Store.compact($0.up))")
-            }
-        case .battery:
-            return v.battery.map {
-                Text("\(Image(systemName: $0.symbol)) \($0.percent)%")
-            }
-        }
     }
 }
 

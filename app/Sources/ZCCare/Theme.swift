@@ -3,20 +3,26 @@ import SwiftUI
 
 /// Aurora Native. Semantic colors stay independent of the module's light.
 enum Theme {
-    static let accent = hex(0xD4BBFF)
-    static let warning = hex(0xFFBF68)
-    static let good = hex(0x62EDC5)
-    static let bad = hex(0xFF8199)
-    static let violet = hex(0xA98AFF)
-    static let floor = hex(0x100E27)
-    static let sidebar = hex(0x211731)
-    static let selected = hex(0x7450A9)
-    static let card = Color.white.opacity(0.075)
-    static let rim = Color.white.opacity(0.10)
-    static let divider = Color.white.opacity(0.14)
+    static let accent = adaptive(0xD9C6FF, 0x006673)
+    static let warning = adaptive(0xFFBF68, 0x8A4800)
+    static let good = adaptive(0x62EDC5, 0x00674B)
+    static let bad = adaptive(0xFF8199, 0xA71939)
+    static let violet = adaptive(0xB9A0FF, 0x6741AB)
+    static let sidebar = adaptive(0x24253A, 0xF6FBFB)
+    static let selected = adaptive(0x7443B0, 0x006673)
+    static let card = Color.primary.opacity(0.06)
+    static let rim = Color.primary.opacity(0.10)
+    static let divider = Color.primary.opacity(0.14)
     static let radius: CGFloat = 15
 
-    static var background: some View { Aurora() }
+    // Resolve per appearance even for colors held in model and menu properties.
+    static func adaptive(_ dark: UInt32, _ light: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let rgb = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat(rgb >> 16 & 255) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        })
+    }
 
     static func hex(_ rgb: UInt32) -> Color {
         Color(red: Double(rgb >> 16 & 0xFF) / 255, green: Double(rgb >> 8 & 0xFF) / 255, blue: Double(rgb & 0xFF) / 255)
@@ -24,27 +30,21 @@ enum Theme {
 }
 
 extension View {
-    /// Dark scheme, lavender tint and pill buttons for the whole panel.
     func themed() -> some View {
-        environment(\.colorScheme, .dark)
-            .tint(Theme.accent)
+        tint(Theme.accent)
             .buttonStyle(PillButtonStyle())
-            .background(Theme.background)
+            .background(AppBackdrop())
     }
 }
 
-/// A glass card: the tiles, the protection card, the recommendation.
 struct Card: ViewModifier {
     var selected = false
-    @Environment(\.accessibilityReduceTransparency) private var opaque
-    @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
         content
-            .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                .fill(opaque || contrast == .increased ? Theme.sidebar : Theme.card))
+            .background(GlassSurface(radius: Theme.radius, highlighted: selected))
             .overlay(RoundedRectangle(cornerRadius: Theme.radius)
-                .strokeBorder(selected ? Theme.accent : contrast == .increased ? .white.opacity(0.55) : Theme.rim))
+                .strokeBorder(selected ? Theme.accent : .clear))
     }
 }
 
@@ -106,7 +106,7 @@ struct Meter: View {
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.1))
+                Capsule().fill(Color.primary.opacity(0.1))
                 Capsule()
                     .fill(LinearGradient(colors: [tint.opacity(0.65), tint], startPoint: .leading, endPoint: .trailing))
                     .frame(width: max(5, g.size.width * min(max(value, 0), 1)))
@@ -116,7 +116,7 @@ struct Meter: View {
     }
 }
 
-/// The panel's default button: a frosted pill with white text.
+/// The panel's default button: a frosted pill with adaptive text.
 struct PillButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.controlSize) private var size
@@ -134,12 +134,12 @@ struct PillButtonStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .font(small ? .caption.weight(.semibold) : .callout.weight(.semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.primary)
                 .padding(.horizontal, small ? 10 : 14)
                 .padding(.vertical, small ? 4 : 6)
                 .background(RoundedRectangle(cornerRadius: small ? 7 : 9)
-                    .fill(Color.white.opacity(configuration.isPressed ? 0.08 : over ? 0.22 : 0.14)))
-                .overlay(RoundedRectangle(cornerRadius: small ? 7 : 9).strokeBorder(Color.white.opacity(0.1)))
+                    .fill(Color.primary.opacity(configuration.isPressed ? 0.08 : over ? 0.22 : 0.14)))
+                .overlay(RoundedRectangle(cornerRadius: small ? 7 : 9).strokeBorder(Color.primary.opacity(0.1)))
                 .opacity(enabled ? 1 : 0.4)
                 .contentShape(Rectangle())
                 .onHover { over = $0 && enabled }
@@ -182,10 +182,10 @@ struct IconTile<Label: View>: View {
     var body: some View {
         label
             .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(.white.opacity(0.9))
+            .foregroundStyle(Color.primary.opacity(0.9))
             .frame(width: 28, height: 28)
             .background(RoundedRectangle(cornerRadius: 7)
-                .fill(Color.white.opacity(pressed ? 0.06 : over ? 0.2 : 0.12)))
+                .fill(Color.primary.opacity(pressed ? 0.06 : over ? 0.2 : 0.12)))
             .opacity(enabled ? 1 : 0.4)
             .contentShape(Rectangle())
             .onHover { over = $0 && enabled }
@@ -213,10 +213,10 @@ extension View {
     /// The view, or a spinner in its place while working. The view stays in
     /// the tree under the spinner: on macOS 27 a view that takes a spinner's
     /// place can keep the spinner's spin and draw upside down.
-    func spinning(_ working: Bool, size: ControlSize = .small) -> some View {
+    func spinning(_ working: Bool) -> some View {
         opacity(working ? 0 : 1)
             .overlay {
-                if working { ProgressView().controlSize(size) }
+                if working { ScanOrbit(tint: Theme.accent).aspectRatio(1, contentMode: .fit) }
             }
     }
 }

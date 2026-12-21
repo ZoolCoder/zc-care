@@ -15,7 +15,7 @@ struct WelcomeView: View {
                 GlassIcon(.brand, size: 72)
                 Text("Welcome to ZC Care").font(.system(size: 28, weight: .bold))
                 Text("Check your Mac, review updates and manage your setup from the menu bar. You confirm each change.")
-                    .font(.callout).foregroundStyle(.white.opacity(0.75))
+                    .font(.callout).foregroundStyle(Color.primary.opacity(0.75))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -63,7 +63,7 @@ struct WelcomeView: View {
             HStack {
                 Button("Later", action: close).keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Start Smart Care", action: start).buttonStyle(AuroraAction()).keyboardShortcut(.defaultAction)
+                Button("Start Smart Care", action: start).buttonStyle(GlassActionStyle()).keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 32)
             .padding(.bottom, 24)

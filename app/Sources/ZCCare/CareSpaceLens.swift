@@ -33,7 +33,7 @@ struct SpaceLensView: View {
             }
         }
         .padding(.horizontal, 17).padding(.bottom, 13)
-        .foregroundStyle(.white)
+        .foregroundStyle(Color.primary)
         .animation(reduced ? nil : .smooth(duration: 0.24), value: care.scanningSpace)
         .onAppear {
             if lens.current == nil, let scan = care.space, !care.scanningSpace {
@@ -81,7 +81,7 @@ struct SpaceLensView: View {
                     }
                 }
                 if lens.diskDetails { Spacer() }
-            }.buttonStyle(.plain).foregroundStyle(.white.opacity(0.84))
+            }.buttonStyle(.plain).foregroundStyle(Color.primary.opacity(0.84))
         }.frame(height: 50)
     }
 
@@ -89,7 +89,7 @@ struct SpaceLensView: View {
         VStack(spacing: 14) {
             Spacer()
             ZStack {
-                ScanOrbit(tint: .purple).frame(width: 255, height: 255)
+                ScanOrbit(tint: Theme.accent).frame(width: 255, height: 255)
                 GlassIcon(.introSpaceLens, size: 223)
             }
             Text("Mapping your storage…").font(.system(size: 33, weight: .regular)).padding(.top, 16)
@@ -97,7 +97,7 @@ struct SpaceLensView: View {
                 let status = lens.progress.status
                 let path = status.path.isEmpty ? lens.reading ?? "" : status.path
                 Text(status.waiting ? "Waiting for folders to respond…" : (path as NSString).abbreviatingWithTildeInPath)
-                    .lineLimit(1).truncationMode(.middle).foregroundStyle(.white.opacity(0.76))
+                    .lineLimit(1).truncationMode(.middle).foregroundStyle(Color.primary.opacity(0.76))
             }.frame(maxWidth: 540)
             Spacer()
             Button("Stop") { care.stopSpaceScan() }.keyboardShortcut(.cancelAction).padding(.bottom, 24)
@@ -197,7 +197,7 @@ struct SpaceLensView: View {
                 .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Sort by")
         }.buttonStyle(.plain).font(.system(size: 13, weight: .medium))
         .padding(.horizontal, 14).frame(height: 46)
-        .background(GlassSurface(tint: .purple, radius: 14))
+        .background(GlassSurface(radius: 14, tint: Theme.accent))
     }
 
     private func panel(_ page: SpacePage, rows: [SpaceNode]) -> some View {
@@ -208,7 +208,7 @@ struct SpaceLensView: View {
                     Text(lens.name(page.folder.path))
                         .font(.system(size: 17, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                     Text("\(page.folder.unread == true ? "≥ " : "")\(Store.bytes(page.folder.size))  ·  \(Store.counted(page.items.count, "item"))")
-                        .font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.78))
+                        .font(.system(size: 13, weight: .medium)).foregroundStyle(Color.primary.opacity(0.78))
                 }
                 Spacer(minLength: 0)
                 Button { reveal(page.folder) } label: { Image(systemName: "folder.badge.magnifyingglass") }
@@ -229,11 +229,11 @@ struct SpaceLensView: View {
                 }
                 if page.folder.unread == true {
                     Label("Partial sizes", systemImage: "exclamationmark.triangle")
-                        .labelStyle(.titleAndIcon).foregroundStyle(.yellow)
+                        .labelStyle(.titleAndIcon).foregroundStyle(Theme.warning)
                         .help("Some items couldn’t be read or didn’t respond. ≥ shows the minimum size.")
                         .accessibilityLabel("Partial sizes. Some items could not be read.")
                 }
-            }.font(.callout).padding(.horizontal, 11).foregroundStyle(.white.opacity(0.82))
+            }.font(.callout).padding(.horizontal, 11).foregroundStyle(Color.primary.opacity(0.82))
             if page.overview {
                 Text("Saved overview · Rescan to see every item").font(.caption).padding(.horizontal, 10)
             }
@@ -265,7 +265,7 @@ struct SpaceLensView: View {
             }
         }.buttonStyle(.plain).padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(GlassSurface(tint: .purple, radius: 18))
+        .background(GlassSurface(radius: 18, tint: Theme.accent))
     }
 
     private func toggleOthers() {
@@ -288,7 +288,7 @@ struct SpaceLensView: View {
                     .rotationEffect(.degrees(lens.expanded ? 90 : 0))
             }.padding(.horizontal, 9).frame(height: 43).contentShape(Rectangle())
         }
-        .background(.white.opacity(active ? 0.155 : 0.04), in: RoundedRectangle(cornerRadius: 9))
+        .background(Color.primary.opacity(active ? 0.155 : 0.04), in: RoundedRectangle(cornerRadius: 9))
         .onHover { inside in
             if inside { hover = LensBubble.groupID } else if active { hover = nil }
         }
@@ -303,10 +303,10 @@ struct SpaceLensView: View {
         return HStack(spacing: 8) {
             if checked || lens.canPick(item) {
                 Toggle(item.name, isOn: Binding(get: { checked }, set: { _ in lens.toggle(item) }))
-                    .toggleStyle(.checkbox).labelsHidden().tint(.purple)
+                    .toggleStyle(.checkbox).labelsHidden().tint(Theme.accent)
                     .accessibilityLabel("Select \(item.name)")
             } else if !lens.browseOnly {
-                Image(systemName: "info.circle").foregroundStyle(.white.opacity(0.65))
+                Image(systemName: "info.circle").foregroundStyle(Color.primary.opacity(0.65))
                     .help("Explore only. Use Show in Finder to inspect this item.")
                     .accessibilityLabel("Explore only")
             }
@@ -320,7 +320,7 @@ struct SpaceLensView: View {
                 }
                 Spacer(minLength: 1)
                 Text((item.unread == true ? "≥ " : "") + Store.bytes(item.size))
-                    .font(.system(size: 12, weight: .medium).monospacedDigit()).fixedSize().foregroundStyle(.white.opacity(0.8))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit()).fixedSize().foregroundStyle(Color.primary.opacity(0.8))
             }
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { open(item) }
@@ -331,7 +331,7 @@ struct SpaceLensView: View {
                 Image(systemName: file ? "magnifyingglass" : "chevron.right").font(.caption.bold()).frame(width: 19, height: 30)
             }.accessibilityLabel(file ? "Reveal \(item.name) in Finder" : "Open \(item.name)")
         }.padding(.horizontal, 9).frame(height: 43)
-        .background(.white.opacity(active ? 0.155 : checked ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 9))
+        .background(Color.primary.opacity(active ? 0.155 : checked ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 9))
         .animation(reduced ? nil : .smooth(duration: 0.14), value: active)
         .onHover { inside in if inside { hover = item.path } else if hover == item.path { hover = nil } }
         .contextMenu {
@@ -357,10 +357,10 @@ struct SpaceLensView: View {
                     HStack {
                         Text(disk.name).lineLimit(1)
                         Spacer()
-                        Text("\(Store.bytes(used)) of \(Store.bytes(disk.total)) used").foregroundStyle(.white.opacity(0.8))
+                        Text("\(Store.bytes(used)) of \(Store.bytes(disk.total)) used").foregroundStyle(Color.primary.opacity(0.8))
                     }.font(.system(size: 12, weight: .semibold))
                     ProgressView(value: min(1, Double(used) / Double(disk.total)))
-                        .tint(.white.opacity(0.9)).accessibilityLabel("Startup disk usage")
+                        .tint(Color.primary.opacity(0.9)).accessibilityLabel("Startup disk usage")
                 } else {
                     Text("Double-click a folder to explore").font(.callout)
                 }
@@ -372,10 +372,10 @@ struct SpaceLensView: View {
                 VStack(spacing: 3) {
                     Text(item.name).lineLimit(1).truncationMode(.middle)
                     Text(item.freesAtLeast.map { "\(Store.bytes(item.size)) · ≥ \(Store.bytes($0)) exclusive" }
-                         ?? Store.bytes(item.size)).foregroundStyle(.white.opacity(0.78))
+                         ?? Store.bytes(item.size)).foregroundStyle(Color.primary.opacity(0.78))
                 }.font(.callout)
             } else if selected.isEmpty && lens.browseOnly {
-                Text("Double-click a folder to explore").font(.callout).foregroundStyle(.white.opacity(0.8))
+                Text("Double-click a folder to explore").font(.callout).foregroundStyle(Color.primary.opacity(0.8))
             } else {
                 Text(selected.isEmpty ? "No items selected" : "\(Store.counted(selected.count, "item")) selected  ·  \(Store.bytes(amount))")
                     .lineLimit(1).minimumScaleFactor(0.75).font(.system(size: 13, weight: .medium))
@@ -383,7 +383,7 @@ struct SpaceLensView: View {
             Spacer(minLength: 0)
             if !selected.isEmpty {
                 Button("Review Selection") { lens.selection.review() }
-                    .buttonStyle(AuroraAction(compact: true))
+                    .buttonStyle(GlassActionStyle(compact: true))
             } else if let focus = lens.focus, let target = page.items.first(where: { $0.path == focus }) {
                 Button("Show in Finder") { reveal(target) }
             } else if lens.browseOnly {

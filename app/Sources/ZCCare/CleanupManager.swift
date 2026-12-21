@@ -9,8 +9,9 @@ struct CleanupManager: View {
     @State private var byName = false
     @State private var selectedOnly = false
     @FocusState private var focused: Bool
-    private let accent = Theme.hex(0xB61F8F)
-    private let highlight = Theme.hex(0xEDEAF5)
+    @Environment(\.appPalette) private var palette
+    private var accent: Color { palette.accent }
+    private var highlight: Color { palette.highlight }
     private var trash: Bool { category == .trash }
     private var filter: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -45,7 +46,7 @@ struct CleanupManager: View {
             footer(scope, active: active)
         }
         .buttonStyle(.plain).foregroundStyle(Color.primary)
-        .background(.white).tint(accent).environment(\.colorScheme, .light)
+        .background(palette.review).tint(accent)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .padding([.top, .bottom, .trailing], 9)
         .disabled(care.handlingCleanup)
@@ -144,7 +145,7 @@ struct CleanupManager: View {
                                 if let choice {
                                     Text(Store.bytes(choice.bytes)).font(.system(size: 11, weight: .bold)).fixedSize()
                                         .padding(.horizontal, 5).padding(.vertical, 3)
-                                        .foregroundStyle(.white).background(accent, in: RoundedRectangle(cornerRadius: 5))
+                                        .foregroundStyle(.white).background(palette.check, in: RoundedRectangle(cornerRadius: 5))
                                 }
                             }
                             .padding(9).frame(minHeight: 58)
@@ -245,14 +246,9 @@ struct CleanupManager: View {
                 else if let target { Task { await care.cleanReviewed(target) } }
             } label: {
                 Text(trash ? "Show in Finder" : review ? "Review Selection" : groups.count > 1 ? "Clean This Group…" : "Clean Up…")
-                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 16).frame(height: 39)
-                    .background(LinearGradient(colors: [Theme.hex(0xD728B6), accent], startPoint: .top, endPoint: .bottom),
-                                in: RoundedRectangle(cornerRadius: 11))
-                    .contentShape(Rectangle())
             }
+            .buttonStyle(GlassActionStyle())
             .disabled(files.isEmpty || care.cleanupBusy)
-            .opacity(files.isEmpty || care.cleanupBusy ? 0.46 : 1)
-        }.padding(.horizontal, 18).frame(height: 66).background(Theme.hex(0xF8F7FB))
+        }.padding(.horizontal, 18).frame(height: 66).background(palette.highlight.opacity(0.35))
     }
 }

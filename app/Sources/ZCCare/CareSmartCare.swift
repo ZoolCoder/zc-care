@@ -3,6 +3,7 @@ import SwiftUI
 struct ModuleIntro: View {
     @Bindable var care: Care
     let module: Care.Module
+    @Environment(\.appPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -21,7 +22,7 @@ struct ModuleIntro: View {
                     Text(look.pitch)
                         .font(.system(size: 17))
                         .lineSpacing(3)
-                        .foregroundStyle(.white.opacity(0.77))
+                        .foregroundStyle(palette.detail)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 14)
                         .padding(.bottom, 35)
@@ -36,7 +37,7 @@ struct ModuleIntro: View {
                                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                                             .fill(LinearGradient(colors: [.white.opacity(0.42), .white.opacity(0.09)],
                                                                  startPoint: .top, endPoint: .bottom))
-                                            .background(look.tint[0].opacity(0.38), in: RoundedRectangle(cornerRadius: 8))
+                                            .background(palette.check, in: RoundedRectangle(cornerRadius: 8))
                                             .shadow(color: .black.opacity(0.12), radius: 3, y: 2)
                                     }
                                     .accessibilityHidden(true)
@@ -50,14 +51,14 @@ struct ModuleIntro: View {
                 }
                 .frame(width: width * 0.42, alignment: .leading)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(palette.ink)
             .position(x: geometry.size.width / 2, y: geometry.size.height * 0.47)
             .id(module)
             .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.98)))
         }
         .overlay(alignment: .bottom) {
             Button("Scan") { Task { await care.enter(module) } }
-                .buttonStyle(ScanButtonStyle(tint: look.glow))
+                .buttonStyle(GlassActionStyle())
                 .keyboardShortcut(.defaultAction)
                 .padding(.bottom, 34)
         }
@@ -66,7 +67,7 @@ struct ModuleIntro: View {
                 Button("View Results") { care.entered.insert(module) }
                     .buttonStyle(.plain)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.86))
+                    .foregroundStyle(palette.detail)
                     .padding(26)
             }
         }
@@ -76,37 +77,8 @@ struct ModuleIntro: View {
                 GlassIcon(.zoolcoder, size: 15)
                 Text("ZoolCoder").fontWeight(.semibold)
             }
-            .foregroundStyle(.white.opacity(0.6))
+            .foregroundStyle(palette.detail)
             .padding(22)
         }
-    }
-}
-
-struct ScanButtonStyle: ButtonStyle {
-    let tint: Color
-    var diameter: CGFloat = 94
-    @Environment(\.isEnabled) private var enabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var over = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 19, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: diameter, height: diameter)
-            .background {
-                Circle().fill(LinearGradient(colors: [tint.opacity(0.94), tint.opacity(0.28)],
-                                             startPoint: .top, endPoint: .bottom))
-                    .overlay(Circle().strokeBorder(.white.opacity(0.55), lineWidth: 1.5))
-                    .overlay(Circle().strokeBorder(.white.opacity(0.16), lineWidth: 6))
-                    .shadow(color: tint.opacity(0.52), radius: over ? 23 : 15, y: 3)
-                Circle().strokeBorder(.white.opacity(0.23)).padding(-5)
-            }
-            .contentShape(Circle())
-            .opacity(enabled ? 1 : 0.52)
-            .scaleEffect(reduceMotion || !enabled ? 1 : configuration.isPressed ? 0.95 : over ? 1.045 : 1)
-            .brightness(over ? 0.06 : 0)
-            .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.2), value: over)
-            .onHover { over = $0 }
     }
 }

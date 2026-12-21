@@ -67,7 +67,6 @@ final class HostWindow<Content: View> {
         if themed {
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
-            window.appearance = NSAppearance(named: .darkAqua)
             window.isMovableByWindowBackground = true
         }
         window.isReleasedWhenClosed = false
@@ -97,6 +96,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section(header: heading("General", .brand)) {
+                AppearancePicker()
                 Toggle("Open ZC Care at login", isOn: $store.opensAtLogin)
                 Toggle("Open the panel with ⌃⌥Z", isOn: $store.hotkey)
                 Toggle("Notify me when something needs attention", isOn: $store.notifies)
@@ -249,6 +249,9 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(AppBackdrop().ignoresSafeArea())
+        .tint(Theme.accent)
         .frame(width: 480)
         .frame(minHeight: 560)
         .alert("Delete cleanups for good?", isPresented: $confirmsDelete) {

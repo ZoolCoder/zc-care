@@ -269,7 +269,7 @@ struct ShareBar: View {
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.12))
+                Capsule().fill(Color.primary.opacity(0.12))
                 Capsule().fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
                     .frame(width: g.size.width * min(max(share, 0), 1))
             }

@@ -51,6 +51,8 @@ final class Care {
 
     let store: Store
     var module: Module = .smartCare
+    var performancePart = PerformanceView.Part.all
+    var performanceOrder = Monitor.Order.cpu
     var scanning = false
     private(set) var scanProgress = SmartScanProgress()
     /// The scans to run again once the running one ends: files came back

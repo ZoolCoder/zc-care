@@ -16,7 +16,7 @@ struct LensReview: View {
                 HStack {
                     Button(action: close) {
                         Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
-                            .frame(width: 24, height: 24).background(.white.opacity(0.15), in: Circle())
+                            .frame(width: 24, height: 24).background(Color.primary.opacity(0.15), in: Circle())
                     }
                     .buttonStyle(.plain).accessibilityLabel("Back to Map")
                     .keyboardShortcut(.cancelAction).disabled(lens.moving)
@@ -43,7 +43,7 @@ struct LensReview: View {
             .frame(width: width, height: min(570, proxy.size.height - 26))
             .background {
                 ZStack {
-                    GlassSurface(tint: .purple, radius: 30)
+                    GlassSurface(radius: 30, tint: Theme.accent)
                     RadialGradient(colors: [.white.opacity(0.21), .clear], center: .topLeading,
                                    startRadius: 0, endRadius: width * 0.8)
                 }.clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
@@ -58,7 +58,7 @@ struct LensReview: View {
                 .font(.system(size: 26, weight: .medium)).lineLimit(2).minimumScaleFactor(0.82)
                 .accessibilityAddTraits(.isHeader)
             Text("Only checked items will move. Folders include all their contents.")
-                .foregroundStyle(.white.opacity(0.76)).font(.callout).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(Color.primary.opacity(0.76)).font(.callout).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(lens.selection.rows) { pick in reviewRow(pick) }
@@ -86,7 +86,7 @@ struct LensReview: View {
             LensIcon(node: pick.node, size: 32)
             VStack(alignment: .leading, spacing: 4) {
                 Text(pick.node.name).font(.system(size: 14, weight: .semibold))
-                Text(directory).font(.callout).foregroundStyle(.white.opacity(0.68))
+                Text(directory).font(.callout).foregroundStyle(Color.primary.opacity(0.68))
             }.lineLimit(1).truncationMode(.middle).layoutPriority(1)
             Spacer(minLength: 0)
             Text(Store.bytes(pick.node.size)).monospacedDigit().fixedSize()
@@ -106,7 +106,7 @@ struct LensReview: View {
             if !log.done.isEmpty {
                 Text("\(Store.counted(log.done.count, "item"))  ·  \(Store.bytes(log.freed))").font(.title3.weight(.medium))
                 Text("You can restore items from Trash. Disk space is reclaimed when you empty it.")
-                    .fixedSize(horizontal: false, vertical: true).foregroundStyle(.white.opacity(0.78))
+                    .fixedSize(horizontal: false, vertical: true).foregroundStyle(Color.primary.opacity(0.78))
             }
             if showingLog || !log.failed.isEmpty {
                 let lines = showingLog ? log.lines : log.failed
@@ -138,7 +138,7 @@ struct LensReview: View {
                 Button(showingLog ? "Hide Log" : "View Log") {
                     withAnimation(reduced ? nil : .smooth(duration: 0.22)) { showingLog.toggle() }
                 }.buttonStyle(.plain)
-                Button("Back to Map", action: close).buttonStyle(AuroraAction(compact: true))
+                Button("Back to Map", action: close).buttonStyle(GlassActionStyle(compact: true))
             } else if let status = lens.status {
                 ProgressView().controlSize(.small)
                 Text(lens.stopRequested ? "Stopping…" : status).font(.headline)
@@ -146,7 +146,7 @@ struct LensReview: View {
             } else {
                 Text("\(Store.counted(lens.selection.checked.count, "item")) selected")
                 Divider().frame(height: 16)
-                Text(Store.bytes(lens.selection.total)).monospacedDigit().foregroundStyle(.white.opacity(0.78))
+                Text(Store.bytes(lens.selection.total)).monospacedDigit().foregroundStyle(Color.primary.opacity(0.78))
                 Button("Move to Trash") { Task { await care.moveSpaceSelectionToTrash() } }
                     .buttonStyle(.borderedProminent).controlSize(.large).tint(.pink)
                     .disabled(lens.selection.checked.isEmpty || lens.moving || care.store.busy != nil)

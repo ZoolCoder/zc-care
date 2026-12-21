@@ -78,7 +78,7 @@ struct ApplicationsView: View {
                         if let n = count(f) {
                             Text("\(n)")
                                 .font(.caption2.monospacedDigit().weight(.bold))
-                                .foregroundStyle(filter == f ? Color.white : Color.white.opacity(0.76))
+                                .foregroundStyle(filter == f ? Color.white : Color.primary.opacity(0.76))
                         }
                     }
                     .font(.callout)
@@ -86,7 +86,7 @@ struct ApplicationsView: View {
                     .fixedSize()
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .foregroundStyle(filter == f ? Color.white : Color.white.opacity(0.82))
+                    .foregroundStyle(filter == f ? Color.white : Color.primary.opacity(0.82))
                     .background(RoundedRectangle(cornerRadius: 7).fill(filter == f ? Theme.selected : .clear))
                     .contentShape(Rectangle())
                 }
@@ -126,7 +126,7 @@ struct ApplicationsView: View {
                 }
             }
             .font(.caption.weight(sort == column ? .semibold : .regular))
-            .foregroundStyle(sort == column ? Color.white.opacity(0.85) : Color.secondary)
+            .foregroundStyle(sort == column ? Color.primary.opacity(0.85) : Color.secondary)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

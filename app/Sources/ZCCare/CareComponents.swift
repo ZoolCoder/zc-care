@@ -21,60 +21,11 @@ extension View {
     func gatedOnBusy(_ store: Store) -> some View { disabled(store.busy != nil) }
 }
 
-/// Keep the colored light behind the artwork and the leading text legible.
-struct GlassSurface: View {
-    var tint: Color = .clear
-    var selected = false
-    var radius: CGFloat = 20
-    @Environment(\.accessibilityReduceTransparency) private var opaque
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        let solid = opaque || contrast == .increased
-        ZStack {
-            if solid { shape.fill(Theme.sidebar) }
-            shape.fill(LinearGradient(colors: [.white.opacity(selected ? 0.055 : 0.125), .white.opacity(0.06)],
-                                      startPoint: .topLeading, endPoint: .bottomTrailing))
-            shape.fill(LinearGradient(colors: [tint.opacity(selected ? 0.50 : 0.08), tint.opacity(selected ? 0.82 : 0.18)],
-                                      startPoint: .bottomLeading, endPoint: .topTrailing))
-            if selected {
-                shape.fill(LinearGradient(colors: [.white.opacity(0.09), .clear, Theme.floor.opacity(0.24)],
-                                          startPoint: .top, endPoint: .bottom))
-            }
-            shape.strokeBorder(LinearGradient(colors: [.white.opacity(solid ? 0.65 : selected ? 0.5 : 0.22),
-                                                       .white.opacity(solid ? 0.35 : 0.045), .white.opacity(0.12)],
-                                              startPoint: .topLeading, endPoint: .bottomTrailing))
-        }
-        .allowsHitTesting(false)
-    }
-}
-
 struct Glass: ViewModifier {
     func body(content: Content) -> some View {
         content.padding(18)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(GlassSurface())
-    }
-}
-
-struct AuroraAction: ButtonStyle {
-    var compact = false
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: compact ? 12 : 19, weight: .semibold))
-            .foregroundStyle(Theme.floor)
-            .frame(minWidth: compact ? 0 : 200, minHeight: compact ? 30 : 50)
-            .padding(.horizontal, compact ? 14 : 28)
-            .background(Capsule(style: .circular).fill(LinearGradient(colors: [Theme.hex(0xF0DFFF), Theme.hex(0xC7A1FA)],
-                                                       startPoint: .top, endPoint: .bottom)))
-            .overlay(Capsule(style: .circular).strokeBorder(.white.opacity(0.55)))
-            .clipShape(Capsule(style: .circular))
-            .shadow(color: Theme.violet.opacity(enabled ? 0.28 : 0), radius: 17, y: 4)
-            .opacity(enabled ? configuration.isPressed ? 0.75 : 1 : 0.52)
-            .contentShape(Capsule(style: .circular))
     }
 }
 
@@ -116,7 +67,7 @@ struct CareHeader: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(module.rawValue).font(.system(size: 28, weight: .semibold)).tracking(-0.45)
                     .accessibilityValue(busy ? "In progress" : "")
-                Text(subtitle).font(.system(size: 13)).foregroundStyle(.white.opacity(0.75))
+                Text(subtitle).font(.system(size: 13)).foregroundStyle(Color.primary.opacity(0.75))
             }
             Spacer()
             if let search {
@@ -165,7 +116,7 @@ struct Toast: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .background(Capsule(style: .circular).fill(.ultraThinMaterial))
-        .overlay(Capsule(style: .circular).strokeBorder(Color.white.opacity(0.12)))
+        .overlay(Capsule(style: .circular).strokeBorder(Color.primary.opacity(0.12)))
         .opacity(store.busy == nil && store.message == nil ? 0 : 1)
         .frame(maxWidth: 560)
     }
@@ -311,7 +262,7 @@ struct CareRow<Icon: View, Actions: View>: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(over ? 0.06 : 0)))
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(over ? 0.06 : 0)))
         .onHover { over = $0 }
     }
 }

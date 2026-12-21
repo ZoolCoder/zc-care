@@ -77,7 +77,7 @@ struct CleanupView: View {
             Text("Looking for junk…").font(.system(size: 31, weight: .medium)).padding(.top, 14)
             Text(care.monitor.scanning ? care.monitor.lastMeasuredCache ?? "Checking app caches and logs" :
                     care.scanningAI ? "Checking AI tools" : "Checking Mail, temporary folders and Trash")
-                .foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+                .foregroundStyle(Color.primary.opacity(0.8)).lineLimit(1)
             Spacer()
             Button("Minimize") { NSApp.keyWindow?.performMiniaturize(nil) }
         }.frame(maxWidth: .infinity).padding(.vertical, 24)
@@ -102,13 +102,13 @@ struct CleanupView: View {
                                 Label("Rescan", systemImage: "arrow.counterclockwise")
                             }.keyboardShortcut("r")
                         }.buttonStyle(.plain).disabled(care.cleanupBusy)
-                    }.foregroundStyle(.white.opacity(0.86)).frame(height: 54)
+                    }.foregroundStyle(Color.primary.opacity(0.86)).frame(height: 54)
                     Spacer(minLength: 14)
                     Text(total > 0 ? "\(Store.bytes(total)) of files to review" : "Cleanup scan complete")
                         .font(.system(size: 28, weight: .semibold)).tracking(-0.4)
                         .lineLimit(1).minimumScaleFactor(0.75).accessibilityAddTraits(.isHeader)
                     Button("Review All Junk") { care.cleanupCategory = first }
-                        .font(.headline).padding(.top, 16)
+                        .buttonStyle(GlassActionStyle()).padding(.top, 16)
                     Spacer(minLength: 30)
                     GeometryReader { grid in
                         let width = (grid.size.width - 28) / 3
@@ -147,7 +147,7 @@ struct CleanupView: View {
                 if !tall { GlassIcon(category.art, size: category == .ai ? 64 : 44).accessibilityHidden(true) }
             }
             Text(limited ? "Some items need Full Disk Access." : category.detail)
-                .foregroundStyle(.white.opacity(0.78)).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(Color.primary.opacity(0.78)).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 2)
             if tall {
                 GlassIcon(category.art, size: 142).frame(maxWidth: .infinity).accessibilityHidden(true)
@@ -160,9 +160,9 @@ struct CleanupView: View {
                     .accessibilityLabel("Review \(category.rawValue)")
             }
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(Color.primary)
         .padding(17)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(GlassSurface(tint: .mint.opacity(0.27), radius: 17))
+        .background(GlassSurface(radius: 17, tint: .mint.opacity(0.27)))
     }
 }

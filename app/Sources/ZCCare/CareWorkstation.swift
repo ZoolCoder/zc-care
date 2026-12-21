@@ -215,6 +215,7 @@ private struct NotInConfig: View {
                     pending = nil
                     Task { await add(batch, why: why, section: section) }
                 } cancel: { pending = nil }
+                .background(AppBackdrop().ignoresSafeArea())
             }
         }
     }
@@ -328,7 +329,7 @@ private struct Inventory: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(Capsule().fill(Color.white.opacity(0.1)))
+                .background(Capsule().fill(Color.primary.opacity(0.1)))
                 .frame(maxWidth: 260)
             }
             let shown = self.shown
@@ -388,7 +389,7 @@ private struct ItemLine: View {
         case "in place": Theme.good.opacity(0.6)
         case "missing", "differs", "outdated": Theme.warning.opacity(0.8)
         case "manual": Theme.bad.opacity(0.7)
-        default: Color.white.opacity(0.18)
+        default: Color.primary.opacity(0.18)
         }
     }
 }

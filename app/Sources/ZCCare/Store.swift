@@ -126,6 +126,7 @@ final class Store {
     var hotkeyChanged: ((Bool) -> Void)?
     /// Set by the app delegate, which owns the Care window.
     var openCare: ((Care.Module?) -> Void)?
+    var openInspectorDestination: ((MacDetail.Destination) -> Void)?
     /// Set by the app delegate, which owns the Settings window.
     var openSettings: (() -> Void)?
     /// Set by the app delegate, which owns the app picker.

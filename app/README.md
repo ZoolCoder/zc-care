@@ -111,11 +111,43 @@ flowchart LR
 Click the menu bar mark or press ⌃⌥Z to open the panel. Live readings start
 while the security checks run. Select **Mac Health** to review findings or
 **Protection** to see which checks passed, need attention or were ignored.
-The recommendation opens the relevant detail beside the dashboard.
+The dashboard stays anchored while you switch cards. Details open beside it
+on the side with more room, or in place with a Back button on narrow screens.
+Click the selected card again or press Escape to close its details. Press Escape
+again to dismiss the dashboard. Reduce Motion disables the transitions.
+
+The action at the bottom of each inspector continues in the existing window.
+Memory and CPU open **Performance → Processes** sorted by the selected
+reading. Battery opens **Performance → Energy** for sleep and wake activity.
+Network and Connected Devices open the Network and Displays panes in
+System Settings. Mac Health, Protection and storage open Smart Care,
+Protection and Cleanup without restarting a scan.
+
+The Battery ring shows current charge. Maximum capacity shows how much
+charge the battery can hold compared with when it was new. Storage uses
+the startup disk's APFS volumes and SMART readings when available. Free
+space excludes purgeable files, while the dashboard's available space
+includes the amount macOS expects it can reclaim.
+
+The paired graphs show the latest 30 readings of download and upload
+rates on the current interface, or reads and writes across all drives.
+Each graph scales to its own peak. Opening Network does not run a speed
+test. Choose **Test Speed** to start one and **Cancel** to stop it.
+
+CPU shows user and system activity alongside the idle percentage, uptime
+and temperature. Memory shows app, wired, compressed and available memory.
+Cached files count toward available memory. **Copy Readings** exports the
+history of total CPU load or memory used as timestamped, tab-separated rows.
+
+Select a row in **Top Consumers** to pause the list and see the process ID,
+CPU and resident memory. **Resume** brings back the live rankings. The
+graphs keep sampling while the list is paused. **Quit…** asks first and
+appears only for eligible applications. The bottom link opens Performance
+with the same sort order.
 
 The ZC Care mark at the bottom left opens Smart Care, **All Features**, the
 other panel pages, *Plan* and *Apply*. A dot means a page needs attention.
-The gear offers Refresh (⌘R), Settings (⌘,) and Quit (⌘Q).
+The gear offers Refresh (⌘R), Appearance, Settings (⌘,) and Quit (⌘Q).
 
 | Page | Shows |
 |---|---|
@@ -161,14 +193,22 @@ ZC Care sends it the count of open items for its `zccare` item.
 
 ## ZC Care
 
+ZC Care follows macOS by default. Choose **Aurora** (dark), **Liquid Glass**
+(light), or **System** from the ZoolCoder mark in the sidebar, the menu
+panel’s gear under **Appearance**, or **Settings → General**. This changes
+all ZC Care windows and the menu panel without changing macOS.
+
+The glass halo during scans and refreshes plays locally. Turn on Reduce
+Motion in macOS to keep it still. Progress reflects completed checks.
+
 Smart Care runs eight checks in parallel. The five cards show what’s being
 checked and display results as they arrive. Choose **Minimize** to keep the
 scan running in the Dock or open another module and follow progress in the
 sidebar. With Reduce Motion enabled, the cards update without moving.
 
-The five cards keep their positions from scan to results. Only Cleanup
-and Applications have checkmarks. They control cleanup and package
-updates, with the combined selection next to **Run…**. **Review** on
+The five cards keep their positions from scan to results. Click a card
+with a chevron to inspect it. The checkmarks on Cleanup and Applications
+select what to run. The combined selection appears beside **Review Changes**.
 Protection opens health findings. Performance lists due tasks and startup
 items. Each maintenance task has a separate confirmation. My Clutter
 lets you search, sort, compare duplicate locations and reveal files in

@@ -62,7 +62,7 @@ struct SetupView: View {
         VStack(spacing: 6) {
             GlassIcon(.brand, size: 46)
             Text(title.0).font(.system(size: 26, weight: .bold))
-            Text(title.1).font(.callout).foregroundStyle(.white.opacity(0.75))
+            Text(title.1).font(.callout).foregroundStyle(Color.primary.opacity(0.75))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -279,7 +279,7 @@ private struct SecureStep: View {
         Group {
             // A read already running makes refresh return at once.
             if !loaded || (store.snapshot == nil && store.refreshing) {
-                ProgressView("Checking this Mac…").padding(.top, 40)
+                LoadingStatus("Checking this Mac…").padding(.top, 40)
             } else if store.healthUnknown {
                 NextCard(symbol: "shield.fill", colors: Tint.gray, title: "Security checks could not be read",
                          detail: "Nothing confirms this Mac's settings yet.") {
@@ -321,6 +321,7 @@ private struct SecureStep: View {
         .sheet(isPresented: $previewing) {
             let steps = Fix.rootSteps(for: failing)
             RootPreview(steps: steps) { Task { await store.secureAll(steps) } }
+                .background(AppBackdrop().ignoresSafeArea())
         }
     }
 
@@ -415,7 +416,7 @@ private struct IdentityStep: View {
                     Button("Check Again") { Task { await read() } }
                 }
             } else {
-                ProgressView("Reading git and SSH…").padding(.top, 40)
+                LoadingStatus("Reading git and SSH…").padding(.top, 40)
             }
         }
         .task { await read() }

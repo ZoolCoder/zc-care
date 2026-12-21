@@ -4,6 +4,7 @@ import ZCCareCore
 struct SmartCareView: View {
     @Bindable var care: Care
     @State private var showingHealth = false
+    @Environment(\.appPalette) private var palette
 
     private var results: SmartResults { SmartResults(care) }
     private var bytes: Int64 { care.junk + care.aiBeyondJunk }
@@ -52,12 +53,12 @@ struct SmartCareView: View {
                 VStack(spacing: 0) {
                     toolbar.frame(height: 54)
                     Text(title)
-                        .font(.system(size: 31, weight: .medium))
+                        .font(.system(size: 32, weight: .semibold))
                         .tracking(-0.6).lineLimit(1).minimumScaleFactor(0.75)
-                        .frame(height: small ? 52 : 69)
+                        .frame(height: small ? 52 : 78)
                         .accessibilityAddTraits(.isHeader)
                     grid
-                        .frame(height: min(560, max(340, geometry.size.height - (small ? 242 : 266))))
+                        .frame(height: min(560, max(340, geometry.size.height - (small ? 226 : 251))))
                     footer
                 }
                 .frame(maxWidth: 1240)
@@ -66,6 +67,7 @@ struct SmartCareView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+        .foregroundStyle(palette.ink)
         .onAppear { if care.maintenance.isEmpty { care.loadMaintenance() } }
         .sheet(isPresented: $showingHealth) {
             VStack(spacing: 16) {
@@ -101,7 +103,7 @@ struct SmartCareView: View {
             .buttonStyle(.plain).font(.system(size: 14, weight: .medium))
             .disabled(care.smartBusy)
         }
-        .foregroundStyle(.white.opacity(0.84))
+        .foregroundStyle(palette.detail)
     }
 
     /// The five cards stay in their scan positions. Only operations included
@@ -129,7 +131,7 @@ struct SmartCareView: View {
             }
             HStack(spacing: 14) {
                 ResultTile(group: .applications,
-                           value: count > 0 ? Store.counted(packages, "package update") : care.smartPackages == nil ? "Not checked" : "Up to date",
+                           value: count > 0 ? Store.counted(packages, "update") : care.smartPackages == nil ? "Not checked" : "Up to date",
                            caption: count == 0 ? "Packages" : data.update ? "selected" : "available",
                            checked: data.update, partial: data.update && data.updateCount < count,
                            toggle: count > 0 ? { care.selection.togglePackages(available: data.packages) } : nil,
@@ -150,34 +152,31 @@ struct SmartCareView: View {
         let amounts = [data.selectedBytes > 0 ? Store.bytes(data.selectedBytes) : nil,
                        data.update ? Store.counted(data.updateCount, "update") : nil].compactMap { $0 }
         return VStack(spacing: 6) {
-            HStack(spacing: 22) {
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text(amounts.isEmpty ? (bytes > 0 || count > 0 ? "Nothing selected" : "No pending changes") : amounts.joined(separator: "  ·  "))
-                        .font(.system(size: 15, weight: .semibold).monospacedDigit())
-                    Text(amounts.isEmpty ? (bytes > 0 || count > 0 ? "Choose items to run" : "Review individual cards") : "Selected for this run")
-                        .font(.callout).foregroundStyle(.white.opacity(0.74))
-                }
-                .lineLimit(1).minimumScaleFactor(0.72)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            HStack(spacing: 18) {
+                Text(amounts.isEmpty ? (bytes > 0 || count > 0 ? "Nothing selected" : "No pending changes") : amounts.joined(separator: "  ·  "))
+                    .font(.system(size: 15, weight: .medium).monospacedDigit())
+                    .foregroundStyle(palette.detail)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                Button("Review Changes") { care.smartSection = data.firstSelected }
+                    .buttonStyle(GlassActionStyle())
+                    .disabled(!canReview)
                 Button("Run…") { Task { await care.run(expected: plan, choices: choices) } }
-                    .buttonStyle(ScanButtonStyle(tint: Theme.hex(0xD517D9), diameter: 76))
+                    .buttonStyle(GlassActionStyle(primary: false))
                     .disabled(!canReview || plan.isEmpty)
                     .help("Confirm each selected step before it runs")
-                Button("Review Changes") { care.smartSection = data.firstSelected }
-                    .disabled(!canReview)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .padding(.bottom, 5)
             if !plan.isEmpty || problem != nil || checking || care.reviewing {
-                Text(note).font(.system(size: 13)).foregroundStyle(.white.opacity(0.84))
+                Text(note).font(.system(size: 13)).foregroundStyle(palette.detail)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
             if care.store.setupProblem != nil {
-                Button("Open Settings…") { care.store.openSettings?() }.buttonStyle(.zcLink)
+                Button("Open Settings…") { care.store.openSettings?() }.buttonStyle(.plain).foregroundStyle(palette.accent)
             } else if !checking && (care.store.message != nil || (bytes == 0 && count == 0)) {
-                Button("View My Activity") { care.open(.activity) }.buttonStyle(.zcLink)
+                Button("View My Activity") { care.open(.activity) }.buttonStyle(.plain).foregroundStyle(palette.accent)
             }
         }
-        .padding(.top, 18).padding(.bottom, 10)
+        .padding(.top, 22).padding(.bottom, 10)
     }
 }
 
@@ -190,76 +189,92 @@ private struct ResultTile: View {
     var toggle: (() -> Void)?
     var review: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var opaque
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.appPalette) private var palette
     @State private var hovering = false
 
     var body: some View {
         let look = group.presentation
-        let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
-        let solid = opaque || contrast == .increased
         GeometryReader { proxy in
             let w = proxy.size.width
             let h = proxy.size.height
-            let size = min(196, w * 0.54, h * 0.84)
-            ZStack(alignment: .topLeading) {
-                GlassSurface(tint: look.color.opacity(0.37), radius: 17)
-                if !solid {
-                    RadialGradient(colors: [look.color.opacity(0.72), look.color.opacity(0.23), .clear],
-                                   center: UnitPoint(x: 0.94, y: 0.32), startRadius: 0, endRadius: size * 1.18)
-                }
-                GlassIcon(look.art, size: size)
-                    .shadow(color: look.color.opacity(0.42), radius: 14, y: 6)
-                    .scaleEffect(hovering && !reduceMotion ? 1.045 : 1)
-                    .position(x: w - size * 0.28, y: size * 0.27)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 6) {
-                    if let toggle {
-                        Button(action: toggle) {
-                            HStack(spacing: 8) {
-                                Image(systemName: partial ? "minus" : "checkmark")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundStyle(checked ? Color.white : Color.clear)
-                                    .frame(width: 22, height: 22)
-                                    .background(.white.opacity(checked ? 0.19 : 0.06), in: RoundedRectangle(cornerRadius: 6))
-                                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(0.42)))
-                                Text(look.title)
-                            }.contentShape(Rectangle())
+            let inset = min(24, max(16, w * 0.065))
+            // GlassIcon has a built-in 1.12 overscan. Keep the full silhouette
+            // inside the card, below the main value even at minimum height.
+            let size = min(154, w * 0.40, h * 0.52, max(52, (h - 82) / 1.12))
+            ZStack(alignment: .topTrailing) {
+                GlassSurface(tint: look.color, highlighted: hovering)
+                Group {
+                    if let review {
+                        Button(action: review) {
+                            content(size: size, inset: inset, palette: palette)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityRepresentation {
-                            Toggle(look.title, isOn: Binding(get: { checked }, set: { if $0 != checked { toggle() } }))
-                                .toggleStyle(.checkbox)
-                                .accessibilityValue(partial ? "Partially selected" : checked ? "Selected" : "Not selected")
-                        }
+                        .accessibilityLabel("Review \(look.title)")
+                        .accessibilityValue("\(value), \(caption)")
+                        .help("Review \(look.title)")
                     } else {
-                        Text(look.title)
+                        content(size: size, inset: inset, palette: palette)
                     }
-                    Spacer(minLength: 0)
-                    Text(value)
-                        .font(.system(size: 29, weight: .semibold))
-                        .tracking(-0.55).monospacedDigit()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    HStack(spacing: 6) {
-                        Text(caption).font(.system(size: 15, weight: .regular)).foregroundStyle(.white.opacity(0.84))
-                        Spacer(minLength: 0)
-                        if let review {
-                            Button("Review", action: review)
-                                .accessibilityLabel("Review \(look.title)")
-                                .fixedSize()
-                        }
-                    }.frame(height: 30)
                 }
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1).minimumScaleFactor(0.70)
-                .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 12)
+                if let toggle {
+                    Button(action: toggle) {
+                        Image(systemName: partial ? "minus" : "checkmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(checked ? Color.white : Color.clear)
+                            .frame(width: 19, height: 19)
+                            .background(checked ? palette.check : palette.ink.opacity(0.07), in: Circle())
+                            .overlay(Circle().strokeBorder(palette.ink.opacity(checked ? 0.08 : 0.46)))
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(checked ? "Deselect \(look.title)" : "Select \(look.title)")
+                    .accessibilityRepresentation {
+                        Toggle(look.title, isOn: Binding(get: { checked }, set: { if $0 != checked { toggle() } }))
+                            .toggleStyle(.checkbox)
+                            .accessibilityValue(partial ? "Partially selected" : checked ? "Selected" : "Not selected")
+                    }
+                    .padding(.top, inset - 7).padding(.trailing, inset + 10)
+                }
             }
             .frame(width: w, height: h)
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(.white.opacity(hovering ? 0.40 : checked ? 0.24 : 0.08)))
-            .onHover { hovering = $0 }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: hovering)
+            .onHover { hovering = $0 && review != nil }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: hovering)
         }
+    }
+
+    private func content(size: CGFloat, inset: CGFloat, palette: AppPalette) -> some View {
+        let look = group.presentation
+        return ZStack(alignment: .bottomTrailing) {
+            GlassIcon(look.art, size: size)
+                .shadow(color: look.color.opacity(palette.dark ? 0.34 : 0.16), radius: 13, y: 5)
+                .scaleEffect(hovering && !reduceMotion ? 1.035 : 1)
+                .padding(.trailing, inset + size * 0.05)
+                .padding(.bottom, 12 + size * 0.05)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(look.title).font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(palette.detail)
+                    Spacer(minLength: toggle == nil ? 0 : 38)
+                    if review != nil {
+                        Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.ink.opacity(hovering ? 0.92 : 0.54))
+                    }
+                }
+                Text(value)
+                    .font(.system(size: 29, weight: .semibold))
+                    .tracking(-0.55).monospacedDigit()
+                    .foregroundStyle(palette.ink)
+                Text(caption)
+                    .font(.system(size: 13))
+                    .foregroundStyle(palette.detail)
+                    .padding(.trailing, size * 0.92)
+                Spacer(minLength: 0)
+            }
+            .lineLimit(1).minimumScaleFactor(0.72)
+            .padding(inset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }

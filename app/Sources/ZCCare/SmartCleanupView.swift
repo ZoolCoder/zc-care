@@ -6,13 +6,15 @@ struct SmartCleanupView: View {
     let care: Care
     let run: CleanupRun
     var standalone = false
+    @Environment(\.appPalette) private var palette
+    private var ink: Color { palette.ink }
+    private var warningColor: Color { Theme.warning }
 
     private func close() {
         if standalone { care.standaloneRun = nil }
         else { care.cleanupRun = nil }
     }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var opaque
     @State private var showingLog = false
     @State private var arrived = false
 
@@ -44,17 +46,12 @@ struct SmartCleanupView: View {
     var body: some View {
         VStack(spacing: 0) {
             Text(run.pendingPackages == nil ? "Cleanup" : "Applications").font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.82)).frame(height: 52)
+                .foregroundStyle(ink.opacity(0.82)).frame(height: 52)
             GeometryReader { proxy in
                 let inset = min(100, proxy.size.width * 0.085)
                 let size = min(360, proxy.size.width * 0.335, proxy.size.height * 0.6)
                 ZStack {
-                    RoundedRectangle(cornerRadius: 30, style: .continuous)
-                        .fill(opaque ? AnyShapeStyle(Theme.hex(0x16392C)) : AnyShapeStyle(
-                            LinearGradient(colors: [.white.opacity(0.34), .white.opacity(0.14), .black.opacity(0.23)],
-                                           startPoint: .topLeading, endPoint: .bottomTrailing)))
-                        .overlay(RoundedRectangle(cornerRadius: 30).strokeBorder(.white.opacity(0.17)))
-                        .shadow(color: .black.opacity(0.14), radius: 30, y: 10)
+                    GlassSurface(radius: 30, tint: .mint)
                     if showingLog {
                         log.padding(.horizontal, 38).padding(.top, 34).padding(.bottom, 82)
                     } else {
@@ -119,31 +116,31 @@ struct SmartCleanupView: View {
                         if run.bytes > 0 {
                             Text(Store.bytes(run.bytes)).font(.system(size: 25, weight: .semibold))
                         }
-                        Text(action).font(.system(size: 16)).foregroundStyle(.white.opacity(0.85))
+                        Text(action).font(.system(size: 16)).foregroundStyle(ink.opacity(0.85))
                     }
                 }
                 if run.failures > 0 {
                     Text("\(Store.counted(run.failures, "item")) skipped or unavailable")
-                        .foregroundStyle(.yellow)
+                        .foregroundStyle(warningColor)
                 }
             } else if let count = run.pendingPackages {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(Store.counted(count, "package")).font(.title3.weight(.medium))
-                    ProgressView().progressViewStyle(.linear).tint(.mint)
+                    ProgressView().progressViewStyle(.linear).tint(palette.accent)
                         .accessibilityLabel("Package update in progress")
                     Text(action).foregroundStyle(.secondary)
                 }.frame(maxWidth: 330, alignment: .leading)
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(run.current).font(.title3.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                    ProgressView(value: run.fraction).tint(.mint)
+                    ProgressView(value: run.fraction).tint(palette.accent)
                         .accessibilityLabel("Cleanup progress")
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.26), value: run.fraction)
                     Text(stageLabel)
                         .foregroundStyle(.secondary).monospacedDigit()
                 }.frame(maxWidth: 330)
             }
-        }.foregroundStyle(.white).textSelection(.enabled)
+        }.foregroundStyle(ink).textSelection(.enabled)
     }
 
     private var controls: some View {
@@ -160,14 +157,7 @@ struct SmartCleanupView: View {
                     care.open(.activity)
                 }.buttonStyle(.plain)
             }
-            Button { close() } label: {
-                Text("Done").font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.black).padding(.horizontal, 19).frame(height: 40)
-                    .background(.white.opacity(0.94), in: RoundedRectangle(cornerRadius: 12))
-                    .contentShape(Rectangle())
-            }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.defaultAction)
+            Button("Done", action: close).buttonStyle(GlassActionStyle()).keyboardShortcut(.defaultAction)
         }
     }
 
@@ -182,7 +172,7 @@ struct SmartCleanupView: View {
                             let warning = result.failures > 0
                             Image(systemName: warning ? "exclamationmark.triangle.fill" :
                                     result.count > 0 ? "checkmark.circle.fill" : "minus.circle")
-                                .foregroundStyle(warning ? Color.yellow : Color.white)
+                                .foregroundStyle(warning ? warningColor : ink)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(result.name).lineLimit(1).truncationMode(.middle).help(result.name)
                                 Text(Store.counted(result.count, "item") +

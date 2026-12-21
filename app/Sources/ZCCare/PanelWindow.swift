@@ -1,160 +1,266 @@
 import AppKit
 import SwiftUI
+import ZCCareCore
 
-/// The panel in a floating window, for a bar that hides the macOS menu bar:
-/// SketchyBar's item opens zccare://panel, and the panel drops down under the
-/// click, like the menu bar one.
+/// The status item, hotkey and URL routes share one dashboard. Its frame
+/// stays fixed for the whole visit, even as the status readings change width.
 @MainActor
 final class PanelWindow: NSObject, NSWindowDelegate {
     private let store: Store
-    private var panel: NSPanel?
-    private var host: NSHostingController<AnyView>?
-    /// Where the panel's top edge stays while its content grows and shrinks.
-    private var top: CGFloat = 0
-    private var anchorX: CGFloat = 0
-    private var detailsOnRight = false
-    private var bounds = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
-    /// When a click elsewhere last closed the panel: a click on the bar item
-    /// closes it that way first, and must not open it again.
+    private lazy var dashboard = makePanel(title: "ZC Care Dashboard")
+    private lazy var inspector = makePanel(title: "ZC Care Details")
+    private var placement: MenuPlacement?
+    private var presented: MacDetail?
     private var closedAt = Date.distantPast
     private var waitingForIdle = false
+    private var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     init(store: Store) {
         self.store = store
+        super.init()
+        observeSelection()
+        NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
 
-    func toggle() {
-        if let panel, panel.isVisible {
-            panel.orderOut(nil)
-        } else if Date.now.timeIntervalSince(closedAt) > 0.4 {
-            showDashboard()
+    func toggle(statusFrame: CGRect? = nil) {
+        if dashboard.isVisible {
+            close()
+        } else if Date.now.timeIntervalSince(closedAt) > 0.25 {
+            showDashboard(statusFrame: statusFrame)
         }
     }
 
-    func showDashboard() {
+    func showDashboard(statusFrame: CGRect? = nil) {
         if store.busy == nil {
             store.tab = .mac
             store.macDetail = nil
         }
-        show()
+        show(statusFrame: statusFrame)
     }
 
-    /// Opens the panel, or keeps it open: a notification or the hotkey.
-    func show() {
-        let panel = self.panel ?? make()
-        self.panel = panel
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
-        guard let screen else { return }
-        let frame = screen.frame
-        // Expand toward the side with room, keeping the dashboard under the pointer.
-        let right = mouse.x < screen.visibleFrame.midX
-        if bounds != screen.visibleFrame || right != detailsOnRight {
-            bounds = screen.visibleFrame
-            detailsOnRight = right
-            host?.rootView = root
+    func show(statusFrame: CGRect? = nil) {
+        if !dashboard.isVisible {
+            let point = statusFrame.map { CGPoint(x: $0.midX, y: $0.midY) } ?? NSEvent.mouseLocation
+            guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main else { return }
+            let anchor = CGPoint(x: point.x, y: (statusFrame?.minY ?? (screen.frame.maxY - 40)) - 6)
+            let layout = MenuPlacement(visibleFrame: screen.visibleFrame, anchor: anchor)
+            placement = layout
+            dashboard.setFrame(layout.dashboard, display: false)
+            let host = NSHostingController(rootView: PanelView(store: store, inline: layout.inspector == nil))
+            host.sizingOptions = []
+            dashboard.contentViewController = host
+            dashboard.setFrame(layout.dashboard, display: true)
         }
-        anchorX = mouse.x - PanelView.width / 2
-        top = min(frame.maxY - 46, bounds.maxY - 6)
-        resize(content.size)
-        panel.makeKeyAndOrderFront(nil)
+        dashboard.makeKeyAndOrderFront(nil)
+        syncSelection()
         store.refreshIfStale()
+        Task { await store.system.refreshIfStale() }
     }
 
-    private func make() -> NSPanel {
+    private func makePanel(title: String) -> KeyPanel {
         let panel = KeyPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .fullSizeContentView, .borderless],
                              backing: .buffered, defer: true)
+        panel.title = title
         panel.isFloatingPanel = true
         panel.level = .statusBar
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = true
+        panel.animationBehavior = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.delegate = self
-        panel.goBack = { [weak store] in
-            guard let store else { return false }
-            if store.macDetail != nil { store.macDetail = nil; return true }
-            if store.tab != .mac { store.tab = .mac; return true }
-            return false
-        }
-        // The panel draws its own background: no blur behind it to keep live.
-        let host = NSHostingController(rootView: root)
-        host.sizingOptions = []
-        panel.contentViewController = host
-        self.host = host
-        observeSize()
+        panel.goBack = { [weak self] in self?.goBack() }
         return panel
     }
 
-    private var content: PanelView { PanelView(store: store, screenSize: bounds.size, detailsOnRight: detailsOnRight) }
-    private var root: AnyView { AnyView(content.environment(\.panelHost, .window)) }
-
-    /// An NSPanel can keep its old frame when its hosting view shrinks.
-    /// Resize between SwiftUI layout passes and keep the dashboard anchored.
-    private func observeSize() {
-        withObservationTracking { _ = content.size } onChange: { [weak self] in
+    private func observeSelection() {
+        withObservationTracking {
+            _ = store.tab
+            _ = store.macDetail
+            _ = store.setupProblem
+        } onChange: { [weak self] in
             Task { @MainActor in
-                guard let self else { return }
-                if self.panel?.isVisible == true { self.resize(self.content.size) }
-                self.observeSize()
+                self?.observeSelection()
+                self?.syncSelection()
             }
         }
     }
 
-    private func resize(_ size: CGSize) {
-        let origin = detailsOnRight ? anchorX : anchorX + PanelView.width - size.width
-        let x = min(max(origin, bounds.minX + 8), bounds.maxX - size.width - 8)
-        panel?.setFrame(NSRect(x: x, y: top - size.height, width: size.width, height: size.height), display: true)
-    }
+    private func syncSelection() {
+        guard let placement, dashboard.isVisible else { return }
+        updateSampling()
+        let detail = store.tab == .mac && store.setupProblem == nil ? store.macDetail : nil
+        guard let detail, let frame = placement.inspector else {
+            hideInspector()
+            return
+        }
+        guard detail != presented else { return }
+        presented = detail
+        let content = InspectorContent(store: store, detail: detail) { [weak self] height in
+            self?.fitInspector(height: height, for: detail)
+        }
+        if let host = inspector.contentViewController as? NSHostingController<InspectorContent> {
+            host.rootView = content
+            inspector.alphaValue = 1
+            return
+        }
 
-    /// The Mac tab samples only while someone can see it.
-    func windowDidChangeOcclusionState(_ notification: Notification) {
-        guard let panel else { return }
-        if !panel.occlusionState.contains(.visible) {
-            store.monitor.stop(host: .window)
-        } else if store.tab == .mac {
-            store.monitor.start(host: .window)
+        let host = NSHostingController(rootView: content)
+        host.sizingOptions = []
+        inspector.contentViewController = host
+        inspector.setFrame(frame, display: true)
+        inspector.alphaValue = reduced ? 1 : 0
+        dashboard.addChildWindow(inspector, ordered: .above)
+        inspector.orderFront(nil)
+        if !reduced {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.15
+                inspector.animator().alphaValue = 1
+            }
         }
     }
 
-    /// Clicking elsewhere closes the panel, but not an alert the panel asked.
-    /// While a job runs the panel stays open to show it, and closes once the
-    /// job ends if the focus is still elsewhere.
+    private func fitInspector(height: CGFloat, for detail: MacDetail) {
+        guard presented == detail, let frame = placement?.inspectorFrame(height: height),
+              inspector.frame != frame else { return }
+        if reduced || !inspector.isVisible {
+            inspector.setFrame(frame, display: true)
+        } else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.18
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                inspector.animator().setFrame(frame, display: true)
+            }
+        }
+    }
+
+    private func hideInspector() {
+        guard presented != nil else { return }
+        presented = nil
+        if inspector.isKeyWindow { dashboard.makeKey() }
+        if reduced {
+            detachInspector()
+        } else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.12
+                inspector.animator().alphaValue = 0
+            } completionHandler: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.presented == nil else { return }
+                    self.detachInspector()
+                }
+            }
+        }
+    }
+
+    private func detachInspector() {
+        if inspector.parent === dashboard { dashboard.removeChildWindow(inspector) }
+        inspector.orderOut(nil)
+        inspector.contentViewController = nil
+    }
+
+    private func goBack() {
+        if store.macDetail != nil { store.macDetail = nil }
+        else if store.tab != .mac { store.tab = .mac }
+        else { close() }
+    }
+
+    private func updateSampling() {
+        if dashboard.occlusionState.contains(.visible), store.tab == .mac, store.setupProblem == nil {
+            store.monitor.start()
+        } else {
+            store.monitor.stop()
+        }
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if placement != nil { updateSampling() }
+    }
+
+    /// A click across the gap changes the key window inside the pair. Wait
+    /// until AppKit has delivered the new key before treating it as an exit.
     func windowDidResignKey(_ notification: Notification) {
-        guard NSApp.modalWindow == nil else { return }
-        guard store.busy == nil else { return closeWhenIdle() }
-        close()
+        Task { @MainActor [weak self] in self?.dismissIfOutside() }
+    }
+
+    private func dismissIfOutside() {
+        guard placement != nil, !dashboard.isKeyWindow, !inspector.isKeyWindow, NSApp.modalWindow == nil else { return }
+        guard store.busy != nil else { return close() }
+        guard !waitingForIdle else { return }
+        waitingForIdle = true
+        withObservationTracking { _ = store.busy } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.waitingForIdle = false
+                self?.dismissIfOutside()
+            }
+        }
+    }
+
+    @objc private func screenChanged() {
+        if placement != nil { close() }
+    }
+
+    func closeForHandoff() {
+        if placement != nil, store.busy == nil { close() }
+    }
+
+    /// A status-level panel would cover a normal modal alert. Keep both
+    /// panels in place, underneath the dialog, until the user decides.
+    static func present(_ alert: NSAlert) -> NSApplication.ModalResponse {
+        let panels = NSApp.windows.compactMap { $0 as? KeyPanel }
+            .filter { $0.isVisible && $0.level == .statusBar }
+        for panel in panels { panel.level = .floating }
+        defer { for panel in panels { panel.level = .statusBar } }
+        if !panels.isEmpty { alert.window.level = .modalPanel }
+        return alert.runModal()
     }
 
     private func close() {
-        panel?.orderOut(nil)
+        placement = nil
+        presented = nil
+        detachInspector()
+        dashboard.orderOut(nil)
+        dashboard.contentViewController = nil
+        store.monitor.stop()
+        store.macDetail = nil
         closedAt = .now
-    }
-
-    private func closeWhenIdle() {
-        guard !waitingForIdle else { return }
-        waitingForIdle = true
-        let store = store
-        withObservationTracking { _ = store.busy } onChange: { [weak self] in
-            Task { @MainActor in self?.busyChanged() }
-        }
-    }
-
-    private func busyChanged() {
-        waitingForIdle = false
-        if store.busy != nil { return closeWhenIdle() }
-        if let panel, panel.isVisible, !panel.isKeyWindow { close() }
     }
 }
 
-/// A borderless panel takes key only when it says it can, which its buttons
-/// and the config chooser need.
+private struct InspectorContent: View {
+    let store: Store
+    let detail: MacDetail
+    let fit: (CGFloat) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        ZStack {
+            MonitorDetails(store: store, detail: detail, fit: fit)
+                .id(detail)
+                .transition(.opacity)
+        }
+        .animation(reduced ? nil : .easeInOut(duration: 0.16), value: detail)
+        .panelChrome()
+    }
+}
+
 private final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
-
-    /// Escape goes back one level before dismissing the dashboard.
-    var goBack: (() -> Bool)?
-    override func cancelOperation(_ sender: Any?) {
-        if goBack?() != true { orderOut(nil) }
+    var goBack: (() -> Void)?
+    // A hosting view can consume Escape before AppKit reaches the responder
+    // chain. Keep navigation local to these two panels, leaving menus, sheets
+    // and text composition their standard cancellation behavior.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 53,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+           attachedSheet == nil, NSApp.modalWindow == nil,
+           (firstResponder as? NSTextView)?.hasMarkedText() != true {
+            if !event.isARepeat { goBack?() }
+            return
+        }
+        super.sendEvent(event)
     }
+
+    override func cancelOperation(_ sender: Any?) { goBack?() }
 }

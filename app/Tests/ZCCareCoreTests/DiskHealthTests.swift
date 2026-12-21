@@ -86,3 +86,47 @@ private func plist(_ value: Any) throws -> Data {
     spent.criticalWarning = 5
     #expect(spent.concerns.count == 2)
 }
+
+@Test func inspectorSpaceAccountsForMetadataAndOtherVolumes() throws {
+    let volumes = [["Roles": ["Data"], "Name": "Files", "CapacityInUse": 300],
+                   ["Roles": ["System"], "Name": "OS", "CapacityInUse": 50],
+                   ["Roles": ["VM"], "Name": "Swap", "CapacityInUse": 20]] as [[String: Any]]
+    let list = try plist(["Containers": [["ContainerReference": "disk3", "CapacityCeiling": 500,
+                                          "CapacityFree": 100, "Volumes": volumes]]])
+    var space = try #require(ContainerSpace(apfsList: list, container: "disk3"))
+    let parts = try #require(space.breakdown)
+    #expect(parts.data == 300 && parts.system == 50 && parts.other == 50 && parts.free == 100)
+    space.free = 499
+    #expect(space.breakdown == nil)
+}
+
+@Test func trafficSkipsBaselineAndResetsOnRouteChanges() {
+    var history = RateHistory()
+    var net = Throughput(interface: "en0", wifi: true, down: 0, up: 0)
+    let start = Date.now
+    history.record(net, at: start)
+    #expect(history.incoming.values.isEmpty)
+    net.down = 540
+    net.up = 27
+    history.record(net, at: start.addingTimeInterval(2))
+    #expect(history.incoming.values == [540] && history.outgoing.values == [27])
+    net.interface = "en1"
+    history.record(net, at: start.addingTimeInterval(4))
+    #expect(history.incoming.values.isEmpty && history.outgoing.values.isEmpty)
+    history.record(net, at: start.addingTimeInterval(6))
+    history.record(nil, at: start.addingTimeInterval(8))
+    #expect(history.incoming.values.isEmpty && history.outgoing.values.isEmpty)
+}
+
+@Test func diskRatesRejectInvalidSamplesAndRestartAfterSleep() {
+    var history = RateHistory()
+    let start = Date.now
+    for tick in 1...40 {
+        history.recordDisk(DiskIO(read: Double(tick), write: 0), at: start.addingTimeInterval(Double(tick)))
+    }
+    #expect(history.incoming.values.count == 30 && history.incoming.values.first == 11)
+    history.recordDisk(DiskIO(read: .infinity, write: 12), at: start.addingTimeInterval(41))
+    #expect(history.outgoing.peak == 0)
+    history.recordDisk(DiskIO(read: 24, write: 8), at: start.addingTimeInterval(60))
+    #expect(history.incoming.values == [24] && history.outgoing.values == [8])
+}

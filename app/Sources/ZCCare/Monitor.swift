@@ -39,9 +39,12 @@ final class Monitor {
     /// The primary service's addresses, router and DNS, for the Network
     /// detail.
     var connection: Connection?
+    /// Paired sparklines use the last thirty readings of each sampler.
+    var networkRates = RateHistory()
+    var diskRates = RateHistory()
     /// CPU load and the share of memory used over the last five minutes,
     /// one reading a tick, for the CPU and Memory details.
-    var cpuHistory = Recent(capacity: 150)
+    var cpuHistory = CPUHistory()
     var memoryHistory = Recent(capacity: 150)
     /// False until the panel's first read, when no connection still means
     /// unknown rather than offline.
@@ -86,14 +89,9 @@ final class Monitor {
     /// the cheap ones.
     enum Reader { case panel, bar }
 
-    /// Where a Mac tab shows: the menu bar's window and the floating panel
-    /// can both show one, and one closing must not stop the other's.
-    enum Host: Hashable { case menu, window }
-
     private var sampler = Sampler()
     private var loop: Task<Void, Never>?
     private(set) var readers: Set<Reader> = []
-    private var hosts: Set<Host> = []
     /// While the Mac or its displays sleep nothing samples, as no one sees
     /// the readings; waking starts again afresh. Two flags, as the Mac can
     /// wake for upkeep with its displays still off.
@@ -116,16 +114,14 @@ final class Monitor {
         }
     }
 
-    func start(_ reader: Reader = .panel, host: Host = .menu) {
-        readers.insert(reader)
+    func start(_ reader: Reader = .panel) {
+        guard readers.insert(reader).inserted else { return }
         if reader == .panel {
             // The menu bar's loop does not read the disk: its last count is
             // from when the tab last showed.
-            if hosts.isEmpty {
-                sampler.forgetDisk()
-                vitals.diskIO = nil
-            }
-            hosts.insert(host)
+            sampler.forgetDisk()
+            diskRates = RateHistory()
+            vitals.diskIO = nil
             // The tab opening reads the slow parts at once, and the
             // connection before them, so the Network detail never shows the
             // last one.
@@ -136,10 +132,8 @@ final class Monitor {
         run()
     }
 
-    func stop(_ reader: Reader = .panel, host: Host = .menu) {
+    func stop(_ reader: Reader = .panel) {
         if reader == .panel {
-            hosts.remove(host)
-            guard hosts.isEmpty else { return }
             connectionRead = false
         }
         readers.remove(reader)
@@ -165,8 +159,10 @@ final class Monitor {
         loop?.cancel()
         loop = nil
         // A gap would join two times as one line.
-        cpuHistory.clear()
+        cpuHistory = CPUHistory()
         memoryHistory.clear()
+        networkRates = RateHistory()
+        diskRates = RateHistory()
     }
 
     private func power(_ name: NSNotification.Name) {
@@ -189,7 +185,7 @@ final class Monitor {
         let now = Date.now
         var cpu = cpuHistory, memoryUsed = memoryHistory
         if let load = sampler.cpuLoad() {
-            v.cpuLoad = load
+            v.cpuLoad = load.user + load.system
             cpu.append(load, at: now)
         }
         v.memory = sampler.memory()
@@ -205,7 +201,8 @@ final class Monitor {
         let panel = readers.contains(.panel)
         // Keeps the last rate through a read that gives none, so the row
         // does not blink.
-        v.diskIO = panel ? sampler.diskIO() ?? v.diskIO : nil
+        let diskSample = panel ? sampler.diskIO() : nil
+        v.diskIO = panel ? diskSample ?? v.diskIO : nil
         if panel, case let now = sampler.connection(), now != connection { connection = now }
         if tick % 5 == 0 {
             v.disk = sampler.disk()
@@ -220,6 +217,8 @@ final class Monitor {
         // Written beside the vitals, so a tick stays one redraw.
         cpuHistory = cpu
         memoryHistory = memoryUsed
+        networkRates.record(v.network, at: now)
+        if let diskSample, readers.contains(.panel) { diskRates.recordDisk(diskSample, at: now) }
         if v != vitals { vitals = v }
         // Apart from the copy above, which would bring back a drive ejected
         // while it waited.

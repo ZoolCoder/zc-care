@@ -180,7 +180,7 @@ struct LensTarget: View {
         }
         .menuStyle(.borderlessButton).font(.system(size: 14, weight: .semibold))
         .padding(.horizontal, 14).frame(maxWidth: 258, minHeight: 42)
-        .background(GlassSurface(tint: .purple, radius: 11))
+        .background(GlassSurface(radius: 11, tint: Theme.accent))
         .accessibilityLabel("Scan location, \(lens.name(lens.target))")
     }
 }

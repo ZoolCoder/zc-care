@@ -23,7 +23,7 @@ struct AppPickerView: View {
             switch phase {
             case .loading:
                 Spacer()
-                ProgressView("Reading your config…")
+                LoadingStatus("Reading your config…")
                 Spacer()
             case .picking, .installing:
                 if let choice {
@@ -54,7 +54,7 @@ struct AppPickerView: View {
             Text(phase == .done
                  ? "A few keys and commands to start with. The guide link opens the whole page in the manual."
                  : "Pick who this Mac is for, then untick what it does not need. Left-out apps stay in your config for other Macs.")
-                .font(.callout).foregroundStyle(.white.opacity(0.75))
+                .font(.callout).foregroundStyle(Color.primary.opacity(0.75))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -266,7 +266,7 @@ private struct TipList: View {
                     ForEach(tip.uses, id: \.self) { use in
                         GridRow {
                             Text(use.keys).font(.system(.callout, design: .monospaced)).foregroundStyle(Theme.accent)
-                            Text(use.does).font(.callout).foregroundStyle(.white.opacity(0.85))
+                            Text(use.does).font(.callout).foregroundStyle(Color.primary.opacity(0.85))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }

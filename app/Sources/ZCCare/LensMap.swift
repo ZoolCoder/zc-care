@@ -171,17 +171,17 @@ struct LensMap: View {
         let size = d >= 112
         let icon = min(166, d * (name ? 0.405 : 0.53))
         return ZStack {
-            Circle().fill(opaque ? Theme.hex(0x462481) : .clear)
-            Circle().fill(LinearGradient(colors: [Theme.hex(0x140B39).opacity(0.83), Theme.hex(0x562595).opacity(0.5),
-                                                   Theme.hex(active ? 0xAA71FF : 0x8742DD).opacity(0.88)],
+            Circle().fill(opaque ? Theme.adaptive(0x462481, 0xBDDFE2) : .clear)
+            Circle().fill(LinearGradient(colors: [Theme.adaptive(0x140B39, 0xFCFFFF).opacity(0.83), Theme.adaptive(0x562595, 0xC5F1F1).opacity(0.5),
+                                                   Theme.adaptive(active ? 0xAA71FF : 0x8742DD, active ? 0x63D8D3 : 0x96DADA).opacity(0.88)],
                                          startPoint: .top, endPoint: .bottom))
             Circle().fill(RadialGradient(stops: [
                 .init(color: .clear, location: 0.66),
                 .init(color: .white.opacity(0.025), location: 0.85),
-                .init(color: Theme.hex(0xB980FF).opacity(0.19), location: 0.96),
-                .init(color: Theme.hex(0xC693FF).opacity(0.34), location: 1)
+                .init(color: Theme.adaptive(0xB980FF, 0x00A4A3).opacity(0.19), location: 0.96),
+                .init(color: Theme.adaptive(0xC693FF, 0x2A9EAA).opacity(0.34), location: 1)
             ], center: .center, startRadius: 0, endRadius: d / 2))
-            Circle().strokeBorder(checked ? Theme.hex(0xFF90E7) : active ? .white : Theme.hex(0xB579FF).opacity(0.82), lineWidth: checked || active ? 2 : 1.2)
+            Circle().strokeBorder(checked ? Theme.adaptive(0xFF90E7, 0xA61C66) : active ? Theme.accent : Theme.adaptive(0xB579FF, 0x24838A).opacity(0.82), lineWidth: checked || active ? 2 : 1.2)
             VStack(spacing: 0) {
                 Group {
                     switch node {
@@ -191,7 +191,7 @@ struct LensMap: View {
                     case .others:
                         Image(systemName: "square.stack.3d.up.fill")
                             .symbolRenderingMode(.hierarchical).font(.system(size: icon * 0.8))
-                            .foregroundStyle(.white.opacity(0.9)).frame(width: icon, height: icon)
+                            .foregroundStyle(Color.primary.opacity(0.9)).frame(width: icon, height: icon)
                     }
                 }
                     .shadow(color: .black.opacity(0.24), radius: 3, y: 3)

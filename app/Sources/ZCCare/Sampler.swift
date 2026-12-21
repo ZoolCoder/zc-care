@@ -9,7 +9,7 @@ import ZCCareCore
 /// Reads the vitals the kernel and IOKit give for free. Load and throughput
 /// are rates, so each read compares with the one before.
 struct Sampler {
-    private var lastTicks: (busy: UInt64, total: UInt64)?
+    private var lastTicks: CPUTicks?
     private var lastBytes: (interface: String, down: UInt64, up: UInt64, at: Date)?
     private var lastDisk: (drives: [UInt64: DiskIO.Counter], at: Date)?
 
@@ -27,7 +27,7 @@ struct Sampler {
     /// Wi-Fi interface names, asked of CoreWLAN once.
     private let wifiNames = Set(CWWiFiClient.shared().interfaceNames() ?? [])
 
-    mutating func cpuLoad() -> Double? {
+    mutating func cpuLoad() -> (user: Double, system: Double)? {
         var load = host_cpu_load_info()
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.stride / MemoryLayout<integer_t>.stride)
         let ok = withUnsafeMutablePointer(to: &load) {
@@ -37,12 +37,24 @@ struct Sampler {
         }
         guard ok == KERN_SUCCESS else { return nil }
         let t = load.cpu_ticks
-        let busy = UInt64(t.0) + UInt64(t.1) + UInt64(t.3)
-        let total = busy + UInt64(t.2)
-        defer { lastTicks = (busy, total) }
-        guard let last = lastTicks, total > last.total, busy >= last.busy else { return nil }
-        return Double(busy - last.busy) / Double(total - last.total)
+        let ticks = CPUTicks(user: t.0, system: t.1, idle: t.2, nice: t.3)
+        defer { lastTicks = ticks }
+        return lastTicks.flatMap { ticks.change(from: $0) }
     }
+
+    static let processorName: String = {
+        var bytes = [CChar](repeating: 0, count: 128)
+        var size = bytes.count
+        guard sysctlbyname("machdep.cpu.brand_string", &bytes, &size, nil, 0) == 0 else { return "CPU" }
+        return String(decoding: bytes.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }()
+
+    static let bootDate: Date? = {
+        var boot = timeval()
+        var size = MemoryLayout<timeval>.size
+        guard sysctlbyname("kern.boottime", &boot, &size, nil, 0) == 0, boot.tv_sec > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(boot.tv_sec))
+    }()
 
     /// Used is what Activity Monitor calls Memory Used: app memory, wired
     /// and compressed.
@@ -145,7 +157,10 @@ struct Sampler {
 
     /// Bytes a second through the interface with the default route.
     mutating func network() -> Throughput? {
-        guard let name = primaryInterface(), let (down, up) = Self.bytes(of: name) else { return nil }
+        guard let name = primaryInterface(), let (down, up) = Self.bytes(of: name) else {
+            lastBytes = nil
+            return nil
+        }
         let now = Date.now
         defer { lastBytes = (name, down, up, now) }
         let wifi = wifiNames.contains(name)

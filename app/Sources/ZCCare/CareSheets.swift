@@ -113,6 +113,7 @@ struct ReviewSheet: View {
         }
         .padding(20)
         .frame(width: 520)
+        .background(AppBackdrop().ignoresSafeArea())
         // Escape and the window closing count as Cancel; a reply already given stands.
         .onDisappear { prompt.reply(false) }
     }
@@ -169,6 +170,7 @@ struct QuitSheet: View {
         }
         .padding(20)
         .frame(width: 460)
+        .background(AppBackdrop().ignoresSafeArea())
         .onAppear { running = prompt.body.apps }
         .task {
             while !Task.isCancelled {
@@ -235,6 +237,7 @@ struct CompletionSheet: View {
         }
         .padding(20)
         .frame(width: 480)
+        .background(AppBackdrop().ignoresSafeArea())
     }
 }
 

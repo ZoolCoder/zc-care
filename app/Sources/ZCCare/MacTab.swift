@@ -1,33 +1,18 @@
 import AppKit
-import Charts
 import CoreWLAN
 import SwiftUI
 import ZCCareCore
-
-extension EnvironmentValues {
-    /// Which window the panel's views are in; the floating panel sets it.
-    @Entry var panelHost: Monitor.Host = .menu
-}
 
 /// The Mac itself: a grade, protection, a tile for each vital, and one
 /// recommendation. It samples only while it shows.
 struct MacTab: View {
     @Bindable var store: Store
-    @Environment(\.panelHost) private var host
     private var open: Store.MacDetail? { store.macDetail }
 
     private var monitor: Monitor { store.monitor }
     private var vitals: Vitals { monitor.vitals }
 
-    var body: some View {
-        content
-            .onAppear { monitor.start(host: host) }
-            .onDisappear {
-                monitor.stop(host: host)
-                // The other host's tab may still show it.
-                if !monitor.readers.contains(.panel) { store.macDetail = nil }
-            }
-    }
+    var body: some View { content }
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -35,10 +20,7 @@ struct MacTab: View {
             if let snapshot = store.snapshot {
                 protection(snapshot)
             } else {
-                HStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
-                    Text("Checking protection…").font(.headline)
-                }
+                LoadingStatus("Checking protection…")
                 .padding(.horizontal, 12)
                 .frame(maxWidth: .infinity, minHeight: 86, alignment: .leading)
                 .background(MenuSurface())
@@ -49,11 +31,11 @@ struct MacTab: View {
             }
             HStack(spacing: 8) {
                 if let battery = vitals.battery {
-                    tile(.battery, battery.symbol, "Battery", height: 59, value: "\(battery.percent)%") {
+                    tile(.battery, "Battery", height: 59, value: "\(battery.percent)%") {
                         Text(battery.timeLeft ?? battery.state)
                     }
                 }
-                tile(.cpu, "cpu", "CPU", height: 59, value: vitals.sensors.map { "\(Int($0.cpuTemp.rounded()))°C" }) {
+                tile(.cpu, "CPU", height: 59, value: vitals.sensors.map { "\(Int($0.cpuTemp.rounded()))°C" }) {
                     Text(vitals.cpuLoad.map { "Load: \(Int(($0 * 100).rounded()))%" } ?? "Reading load…")
                 }
             }
@@ -63,7 +45,7 @@ struct MacTab: View {
             }
             Text("Today’s Recommendation")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.78))
+                .foregroundStyle(Color.primary.opacity(0.78))
                 .padding(.top, 10).padding(.leading, 11)
             if let snapshot = store.snapshot {
                 recommendation(snapshot)
@@ -91,20 +73,22 @@ struct MacTab: View {
                     HStack(spacing: 5) {
                         Text("Mac Health:")
                         Text(store.snapshot == nil || vitals.memory == nil ? "Checking…" : grade.rawValue)
-                            .foregroundStyle(grade == .good || grade == .excellent ? Theme.hex(0xA6ECFF) : grade.color)
+                            .foregroundStyle(grade == .good || grade == .excellent ? Theme.adaptive(0xA6ECFF, 0x006574) : grade.color)
                     }
                     .font(.system(size: 18, weight: .bold))
-                    Text(monitor.model).foregroundStyle(.white.opacity(0.78))
+                    Text(monitor.model).foregroundStyle(Color.primary.opacity(0.78))
                 }
                 Spacer()
-                MenuComputer(portable: vitals.battery != nil || monitor.model.contains("Book"))
+                MenuComputer(portable: vitals.battery != nil || monitor.model.contains("Book"), refreshing: store.refreshing)
             }
             .padding(.horizontal, 12)
             .frame(height: 62)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Show Mac health details")
+        .background(MenuSurface(selected: true).opacity(open == .summary ? 1 : 0))
+        .accessibilityAddTraits(open == .summary ? .isSelected : [])
+        .help(open == .summary ? "Close details" : "Show Mac health details")
     }
 
     private func protection(_ snapshot: Snapshot) -> some View {
@@ -122,11 +106,11 @@ struct MacTab: View {
         else if !failing.isEmpty { status = "\(failing.count) unread" }
         else if !ignored.isEmpty { status = "\(ignored.count) ignored" }
         else { status = "Protected" }
-        let color = unsure ? Color.white.opacity(0.7) : fixes.isEmpty ? Theme.good : Theme.warning
+        let color = unsure ? Color.primary.opacity(0.7) : fixes.isEmpty ? Theme.good : Theme.warning
         return Button { toggle(.protection) } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
-                    Image(systemName: "shield.lefthalf.filled").foregroundStyle(color)
+                    GlassIcon(.protection, size: 20)
                     Text("Protection by")
                     BrandMark.image(size: 15)
                     Text("ZC Care")
@@ -145,7 +129,7 @@ struct MacTab: View {
                     }
                     Text("Review your security checks")
                 }
-                .foregroundStyle(.white.opacity(0.72))
+                .foregroundStyle(Color.primary.opacity(0.72))
             }
             .lineLimit(1)
             .padding(.horizontal, 12)
@@ -156,23 +140,23 @@ struct MacTab: View {
     }
 
     private var diskTile: some View {
-        tile(.disk, "internaldrive.fill", vitals.disk?.name ?? "Disk", height: 79, link: "Free Up") {
+        tile(.disk, vitals.disk?.name ?? "Disk", height: 79, link: "Free Up") {
             Text(vitals.disk.map { "Available: \(Store.bytes($0.available))" } ?? "Reading storage…")
-                .foregroundStyle(vitals.disk?.isLow == true ? Theme.warning : .white.opacity(0.82))
+                .foregroundStyle(vitals.disk?.isLow == true ? Theme.warning : Color.primary.opacity(0.82))
         }
     }
 
     private var memoryTile: some View {
-        tile(.memory, "memorychip", "Memory", height: 79, link: "Top Apps") {
+        tile(.memory, "Memory", height: 79, link: "Top Apps") {
             Text(vitals.memory.map { "Pressure: \($0.pressure)%" } ?? "Reading memory…")
-                .foregroundStyle((vitals.memory?.pressure ?? 0) >= 50 ? Theme.warning : .white.opacity(0.82))
+                .foregroundStyle((vitals.memory?.pressure ?? 0) >= 50 ? Theme.warning : Color.primary.opacity(0.82))
         }
     }
 
     private var networkTile: some View {
         let net = vitals.network
         let title = net.map { $0.wifi ? "Wi-Fi" : $0.interface } ?? "Network"
-        return tile(.network, net?.wifi == false ? "network" : "wifi", title,
+        return tile(.network, title,
                     height: 115) {
             if let net {
                 HStack(spacing: 6) { Image(systemName: "arrow.up"); Text(Store.rate(Int64(net.up))) }
@@ -188,7 +172,7 @@ struct MacTab: View {
             }
             .font(.system(size: 12, weight: .medium))
             .buttonStyle(.plain)
-            .foregroundStyle(Theme.hex(0x8ADFFF))
+            .foregroundStyle(Theme.adaptive(0x8ADFFF, 0x006574))
             .disabled(monitor.testingSpeed)
             .padding(.trailing, 12).padding(.bottom, 10)
             .help("Run a network speed test using your internet connection")
@@ -196,10 +180,10 @@ struct MacTab: View {
     }
 
     private var devicesTile: some View {
-        tile(.devices, nil, "Connected Devices", height: 115) {
+        tile(.devices, "Connected Devices", height: 115) {
             if vitals.devices.isEmpty {
                 Text("No Bluetooth devices")
-                Text("Displays and USB").font(.callout).foregroundStyle(Theme.hex(0x8ADFFF))
+                Text("Displays and USB").font(.callout).foregroundStyle(Theme.adaptive(0x8ADFFF, 0x006574))
             }
             ForEach(vitals.devices.prefix(vitals.devices.count > 3 ? 2 : 3)) { device in
                 HStack(spacing: 6) {
@@ -215,29 +199,31 @@ struct MacTab: View {
         }
     }
 
-    private func tile<Lines: View>(_ detail: Store.MacDetail, _ symbol: String?, _ title: String,
+    private func symbol(for detail: Store.MacDetail) -> String {
+        if detail == .battery, let battery = vitals.battery { return battery.symbol }
+        if detail == .network, vitals.network?.wifi == false { return "network" }
+        return detail.iconSymbol
+    }
+
+    private func tile<Lines: View>(_ detail: Store.MacDetail, _ title: String,
                                    height: CGFloat, value: String? = nil, link: String? = nil,
                                    @ViewBuilder lines: () -> Lines) -> some View {
         Button { toggle(detail) } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
-                    if let symbol {
-                        Image(systemName: symbol)
-                            .foregroundStyle(.white.opacity(0.84).gradient)
-                            .shadow(color: .black.opacity(0.28), radius: 1, y: 1)
-                            .accessibilityHidden(true)
-                    }
+                    SymbolTile(symbol: symbol(for: detail), colors: detail.iconColors, size: 19)
+                        .accessibilityHidden(true)
                     Text(title).font(.system(size: 14, weight: .semibold))
                     Spacer(minLength: 1)
                     if let value { Text(value).monospacedDigit() }
                 }
                 VStack(alignment: .leading, spacing: 4) { lines() }
-                    .foregroundStyle(.white.opacity(0.82))
+                    .foregroundStyle(Color.primary.opacity(0.82))
                     .monospacedDigit()
                 if let link {
                     Spacer(minLength: 0)
                     Text(link).font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Theme.hex(0x8ADFFF))
+                        .foregroundStyle(Theme.adaptive(0x8ADFFF, 0x006574))
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
@@ -256,7 +242,7 @@ struct MacTab: View {
             GlassIcon(.introSmartCare, size: 53)
             VStack(alignment: .leading, spacing: 5) {
                 Text(advice.title).font(.system(size: 14, weight: .semibold))
-                Text(advice.body).foregroundStyle(.white.opacity(0.78)).fixedSize(horizontal: false, vertical: true)
+                Text(advice.body).foregroundStyle(Color.primary.opacity(0.78)).fixedSize(horizontal: false, vertical: true)
                 Button(advice.button ?? "Open Smart Care") { act(advice.action) }
                     .controlSize(.small).padding(.top, 2)
             }
@@ -297,6 +283,11 @@ struct MacTab: View {
 struct MonitorDetails: View {
     let store: Store
     let detail: Store.MacDetail
+    var inline = false
+    var fit: ((CGFloat) -> Void)?
+    @State private var contentHeight: CGFloat = 0
+    @State private var viewportHeight: CGFloat = 0
+    @State private var panelHeight: CGFloat = 0
     private var monitor: Monitor { store.monitor }
     private var vitals: Vitals { monitor.vitals }
 
@@ -314,24 +305,16 @@ struct MonitorDetails: View {
         }
     }
 
-    private var destination: Care.Module? {
-        switch detail {
-        case .summary: .smartCare
-        case .protection: .protection
-        case .updates: .apps
-        case .disk: .cleanup
-        case .memory, .battery, .cpu: .performance
-        case .devices, .network: nil
-        }
-    }
-
     var body: some View {
         VStack(spacing: 12) {
             HStack {
+                SymbolTile(symbol: detail.iconSymbol, colors: detail.iconColors, size: 24)
+                    .accessibilityHidden(true)
                 Text(title).font(.system(size: 18, weight: .bold)).lineLimit(1)
                 Spacer()
                 Button { store.macDetail = nil } label: {
-                    Image(systemName: "xmark").accessibilityLabel("Close details")
+                    Image(systemName: inline ? "chevron.left" : "xmark")
+                        .accessibilityLabel(inline ? "Back to This Mac" : "Close details")
                 }
                 .buttonStyle(.icon)
                 .keyboardShortcut("[")
@@ -341,28 +324,36 @@ struct MonitorDetails: View {
                     contents
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .id(detail)
-            if let destination {
-                Divider()
-                Button {
-                    store.openCare?(destination)
-                } label: {
-                    Label("Open " + destination.rawValue, systemImage: "arrow.up.forward.square")
-                }
-                .buttonStyle(.zcLink)
-                .disabled(store.busy != nil)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
+            Divider()
+            Button {
+                store.openInspectorDestination?(detail.destination)
+            } label: {
+                Label(detail.destination.rawValue, systemImage: "arrow.up.forward.square")
+                    .frame(maxWidth: .infinity, minHeight: 24)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.zcLink)
+            .accessibilityLabel(detail.destination.rawValue)
+            .help(detail.destination.rawValue)
+            .disabled(store.busy != nil)
         }
         .padding(16)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
+        .onChange(of: contentHeight + panelHeight - viewportHeight) { _, height in
+            // Fit short views without guessing header or footer heights.
+            if contentHeight > 0, viewportHeight > 0, panelHeight > 0 { fit?(height) }
+        }
     }
 
     @ViewBuilder private var contents: some View {
         switch detail {
         case .summary:
             HStack {
-                MenuComputer(portable: vitals.battery != nil || monitor.model.contains("Book"))
+                MenuComputer(portable: vitals.battery != nil || monitor.model.contains("Book"), refreshing: store.refreshing)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(monitor.model).font(.headline)
                     Text(store.statusSummary).foregroundStyle(.secondary)
@@ -372,7 +363,7 @@ struct MonitorDetails: View {
             }
             .padding().background(MenuSurface())
             if store.snapshot == nil {
-                ProgressView("Checking your Mac…").frame(maxWidth: .infinity)
+                LoadingStatus("Checking your Mac…").frame(maxWidth: .infinity)
             } else {
                 ForEach(vitals.concerns(insecure: store.insecure), id: \.title) { advice in
                     Button {
@@ -389,6 +380,7 @@ struct MonitorDetails: View {
                         .padding(12)
                     }
                     .buttonStyle(MenuCardStyle())
+                    .help(advice.title)
                 }
                 HealthTab(store: store)
             }
@@ -400,32 +392,25 @@ struct MonitorDetails: View {
             }
         case .disk:
             if let disk = vitals.disk, disk.total > 0 {
-                CapacityRing(total: disk.total, available: disk.available, memory: false)
+                StorageOverview(disk: disk)
             }
+            RateGraphs(rates: monitor.diskRates, disk: true)
             FreeUpList(store: store)
-            DiskActivity(io: vitals.diskIO)
             if !monitor.volumes.isEmpty { DriveList(store: store, volumes: monitor.volumes) }
         case .memory:
-            if let memory = vitals.memory, memory.total > 0 {
-                CapacityRing(total: memory.total, available: max(0, memory.total - memory.used), memory: true)
-                HStack(spacing: 8) {
-                    metric("Pressure", "\(memory.pressure)%")
-                    metric("Swap Used", memory.swapUsed == 0 ? "None" : Store.bytes(memory.swapUsed, .memory))
-                }
-            }
-            TopList(store: store, order: .memory)
-            HistoryChart(title: "Memory Used", monitor: monitor, history: \.memoryHistory)
+            MemoryOverview(monitor: monitor)
+            TopConsumers(store: store, order: .memory)
             if let memory = vitals.memory, memory.total > 0, memory.used > 0 { MemoryList(memory: memory) }
         case .cpu:
-            HistoryChart(title: "CPU Load", monitor: monitor, history: \.cpuHistory)
-            TopList(store: store, order: .cpu)
+            ProcessorOverview(monitor: monitor)
+            TopConsumers(store: store, order: .cpu)
             if let sensors = vitals.sensors { SensorList(sensors: sensors) }
             if let tiers = vitals.sensors?.tiers, !tiers.isEmpty { CoreList(tiers: tiers) }
         case .battery:
-            if let battery = vitals.battery { BatteryDetail(battery: battery) }
-            AwakeList(store: store)
-            SleepList(store: store)
-            TopList(store: store, order: .cpu)
+            if let battery = vitals.battery { ChargeOverview(battery: battery, store: store) }
+            AwakeList(active: store.monitor.readers.contains(.panel), store: store)
+            SleepList(active: store.monitor.readers.contains(.panel))
+            TopConsumers(store: store, order: .cpu)
         case .network: NetworkDetail(store: store)
         case .devices:
             if !vitals.devices.isEmpty {
@@ -440,14 +425,6 @@ struct MonitorDetails: View {
         }
     }
 
-    private func metric(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).foregroundStyle(.secondary)
-            Text(value).font(.title3.bold().monospacedDigit())
-        }
-        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(MenuSurface())
-    }
 }
 
 private struct SecurityReview: View {
@@ -504,68 +481,6 @@ private struct SecurityReview: View {
                     }
                     .modifier(Hover())
                 }
-            }
-        }
-    }
-}
-
-private struct CapacityRing: View {
-    let total: Int64
-    let available: Int64
-    let memory: Bool
-    private var used: Int64 { max(0, total - available) }
-    private let cyan = Theme.hex(0x70EAF1)
-    private let violet = Theme.hex(0xA07CFF)
-
-    private func bytes(_ value: Int64) -> String {
-        Store.bytes(value, memory ? .memory : .file)
-    }
-
-    var body: some View {
-        HStack(spacing: 28) {
-            ZStack {
-                Circle().stroke(cyan, lineWidth: 15)
-                Circle().trim(from: 0, to: CGFloat(used) / CGFloat(total))
-                    .stroke(AngularGradient(colors: [violet, Theme.hex(0x616DFF), violet], center: .center), lineWidth: 15)
-                    .rotationEffect(.degrees(-90))
-                VStack(spacing: 3) {
-                    Text(bytes(total)).font(.system(size: 19, weight: .bold)).minimumScaleFactor(0.7).lineLimit(1)
-                    Text("Total").foregroundStyle(.secondary)
-                }.padding(10)
-            }
-            .frame(width: 126, height: 126)
-            .shadow(color: violet.opacity(0.32), radius: 10)
-            VStack(alignment: .leading, spacing: 15) {
-                legend("Used", bytes(used), violet)
-                legend("Available", bytes(available), cyan)
-            }
-        }
-        .padding(.vertical, 16)
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func legend(_ label: String, _ value: String, _ color: Color) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Circle().fill(color).frame(width: 9, height: 9)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(label).foregroundStyle(.secondary)
-                Text(value).font(.title3.bold().monospacedDigit())
-            }
-        }
-    }
-}
-
-/// What every drive reads and writes now. A dash until the second read.
-private struct DiskActivity: View {
-    let io: DiskIO?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SectionTitle(title: "Activity")
-            ListCard {
-                ValueRow(title: "Reading", value: io.map { Store.rate(Int64($0.read)) } ?? "–")
-                ValueRow(title: "Writing", value: io.map { Store.rate(Int64($0.write)) } ?? "–")
             }
         }
     }
@@ -632,6 +547,7 @@ private struct FreeUpList: View {
                     ProgressView().controlSize(.mini)
                 } else {
                     Button("Rescan") { Task { await store.monitor.scan() } }.buttonStyle(.zcLink).font(.caption)
+                        .help("Measure cleanup sizes again")
                 }
             }
             ListCard {
@@ -644,7 +560,8 @@ private struct FreeUpList: View {
                     }
                     Spacer()
                     Text(size.map { Store.bytes($0) } ?? "…").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    Button("Clear") { Task { await store.clean(spot) } }
+                    Button("Clear…") { Task { await store.clean(spot) } }
+                        .help("Review clearing \(spot.title)")
                         .controlSize(.small)
                         .disabled(store.busy != nil || (size ?? 0) == 0)
                 }
@@ -656,7 +573,8 @@ private struct FreeUpList: View {
                     Text("What is in it is deleted for good.").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Empty") { Task { await store.emptyTrash() } }
+                Button("Empty…") { Task { await store.emptyTrash() } }
+                    .help("Review emptying the Trash")
                     .controlSize(.small)
                     .disabled(store.busy != nil)
             }
@@ -675,25 +593,32 @@ private struct FreeUpList: View {
 /// the user's apps waiting for connections.
 private struct NetworkDetail: View {
     let store: Store
+    @State private var link: WiFiLink?
     @State private var listeners: [Listener]?
     @State private var listenersFailed = false
     @State private var reading = false
 
     private var monitor: Monitor { store.monitor }
 
+    private var wifiInterface: String? {
+        guard monitor.readers.contains(.panel), let network = monitor.vitals.network, network.wifi,
+              network.interface == monitor.connection?.interface else { return nil }
+        return network.interface
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
+            if let connection = monitor.connection {
+                ConnectionOverview(connection: connection, link: link, wireless: wifiInterface != nil)
+            } else {
+                Label(monitor.connectionRead ? "Not connected" : "Checking connection…", systemImage: "network.slash")
+                    .foregroundStyle(.secondary)
+            }
+            RateGraphs(rates: monitor.networkRates)
             speed
             if let connection = monitor.connection {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        SectionTitle(title: "Connection")
-                        Spacer()
-                        Button("Network Settings") {
-                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Network-Settings.extension")!)
-                        }
-                        .buttonStyle(.zcLink).font(.caption)
-                    }
+                    SectionTitle(title: "Connection")
                     ListCard {
                         ValueRow(title: "Service", value: connection.service == connection.interface
                                  ? connection.interface : "\(connection.service) (\(connection.interface))")
@@ -711,50 +636,66 @@ private struct NetworkDetail: View {
                     }
                     .textSelection(.enabled)
                 }
-                if monitor.vitals.network?.wifi == true { WiFiLinkSection(store: store, interface: connection.interface) }
-            } else {
-                Text(monitor.connectionRead ? "Not connected" : "…").foregroundStyle(.secondary)
+                if let link { WiFiLinkSection(link: link) }
             }
             TrafficList(store: store)
             listening
         }
         .task { await readListeners() }
+        .task(id: wifiInterface) {
+            link = nil
+            guard let interface = wifiInterface else { return }
+            while !Task.isCancelled {
+                let reading = await Task.detached { WiFiLinkSection.read(interface) }.value
+                guard !Task.isCancelled else { return }
+                link = reading
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
     }
 
     private var speed: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                SectionTitle(title: "Speed")
-                Spacer()
-                if monitor.testingSpeed {
-                    ProgressView().controlSize(.small)
-                    Button("Cancel") { monitor.cancelSpeedTest() }
-                } else {
-                    Button(monitor.speed == nil ? "Test Speed" : "Test Again") { monitor.startSpeedTest() }
+        HStack(spacing: 18) {
+            Button {
+                if monitor.testingSpeed { monitor.cancelSpeedTest() }
+                else { monitor.startSpeedTest() }
+            } label: {
+                ZStack {
+                    Circle().fill(Theme.accent.opacity(0.08))
+                    if monitor.testingSpeed {
+                        ScanOrbit(tint: Theme.accent)
+                    } else {
+                        Circle().stroke(LinearGradient(colors: [Theme.accent, Theme.violet, Theme.good],
+                                                       startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 3)
+                    }
+                    Text(monitor.testingSpeed ? "Cancel" : monitor.speed == nil ? "Test Speed" : "Test Again")
+                        .font(.system(size: 12, weight: .semibold))
                 }
+                .frame(width: 94, height: 94).contentShape(Circle())
             }
-            .buttonStyle(.zcLink)
-            ListCard {
+            .buttonStyle(.plain)
+            .help(monitor.testingSpeed ? "Cancel speed test" : "Run a speed test using internet data")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Test Your Connection").font(.headline)
                 if monitor.testingSpeed {
-                    Text("Measuring download, upload and latency…").modifier(Hover())
+                    Text("Measuring download, upload and latency…")
                 } else if let speed = monitor.speed {
-                    ValueRow(title: "Download", value: mbps(speed.down))
-                    ValueRow(title: "Upload", value: mbps(speed.up))
+                    Text("↓ \(mbps(speed.down))   ↑ \(mbps(speed.up))").monospacedDigit()
                     if let latency = speed.latency {
-                        ValueRow(title: "Latency", value: "\(Int(latency.rounded())) ms", warn: latency >= 100)
+                        Text("Latency \(Int(latency.rounded())) ms").foregroundStyle(latency >= 100 ? Theme.warning : .primary)
                     }
                     if let at = monitor.speedMeasuredAt {
-                        Text("Last tested \(at, style: .time)").font(.caption).foregroundStyle(.secondary).modifier(Hover())
+                        Text("Last tested \(at, style: .time)").font(.caption).foregroundStyle(.secondary)
                     }
                 } else {
-                    Text("Test your internet connection. This uses network data.")
-                        .foregroundStyle(.secondary).modifier(Hover())
+                    Text("Measure download and upload speeds and latency. This uses internet data.")
+                        .foregroundStyle(.secondary)
                 }
-                if let issue = monitor.speedIssue {
-                    Text(issue).foregroundStyle(Theme.warning).modifier(Hover())
-                }
+                if let issue = monitor.speedIssue { Text(issue).foregroundStyle(Theme.warning) }
             }
+            .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(14).background(MenuSurface())
     }
 
     private var listening: some View {
@@ -766,6 +707,7 @@ private struct NetworkDetail: View {
                     ProgressView().controlSize(.small)
                 } else {
                     Button("Refresh") { Task { await readListeners() } }.buttonStyle(.zcLink).font(.caption)
+                        .help("Refresh listening apps")
                 }
             }
             ListCard {
@@ -858,38 +800,27 @@ private struct TrafficList: View {
 /// The Wi-Fi link when the connection is Wi-Fi, read again every five
 /// seconds while the panel shows; nothing for Ethernet or a link that is down.
 private struct WiFiLinkSection: View {
-    let store: Store
-    let interface: String
-    @State private var link: WiFiLink?
+    let link: WiFiLink
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let link {
-                SectionTitle(title: "Wi-Fi")
-                ListCard {
-                    ValueRow(title: "Signal", value: "\(link.quality.rawValue) · \(link.rssi) dBm"
-                             + (link.noise.map { ", noise \($0) dBm" } ?? ""), warn: link.quality == .poor)
-                    if let standard = link.standard { ValueRow(title: "Standard", value: standard) }
-                    ValueRow(title: "Channel", value: link.channelText)
-                    ValueRow(title: "Transmit rate", value: "\(Int(link.rate)) Mbps")
-                    ValueRow(title: "Security", value: link.securityText, warn: link.isInsecure)
-                    if link.isInsecure {
-                        Text("Others nearby can read what is not otherwise encrypted on this network.")
-                            .font(.caption).foregroundStyle(Theme.warning)
-                    }
+            SectionTitle(title: "Wi-Fi")
+            ListCard {
+                ValueRow(title: "Signal", value: "\(link.quality.rawValue) · \(link.rssi) dBm"
+                         + (link.noise.map { ", noise \($0) dBm" } ?? ""), warn: link.quality == .poor)
+                if let standard = link.standard { ValueRow(title: "Standard", value: standard) }
+                ValueRow(title: "Channel", value: link.channelText)
+                ValueRow(title: "Transmit rate", value: "\(Int(link.rate)) Mbps")
+                ValueRow(title: "Security", value: link.securityText, warn: link.isInsecure)
+                if link.isInsecure {
+                    Text("Others nearby can read what is not otherwise encrypted on this network.")
+                        .font(.caption).foregroundStyle(Theme.warning)
                 }
-            }
-        }
-        .task(id: [store.monitor.readers.contains(.panel) ? interface : ""]) {
-            while !Task.isCancelled, store.monitor.readers.contains(.panel) {
-                // CoreWLAN asks the Wi-Fi daemon, which can stall while it scans.
-                link = await Task.detached { Self.read(interface) }.value
-                try? await Task.sleep(for: .seconds(5))
             }
         }
     }
 
-    nonisolated private static func read(_ name: String) -> WiFiLink? {
+    nonisolated static func read(_ name: String) -> WiFiLink? {
         guard let wifi = CWWiFiClient.shared().interface(withName: name), wifi.powerOn() else { return nil }
         let rssi = wifi.rssiValue()
         guard rssi != 0, let channel = wifi.wlanChannel() else { return nil }
@@ -911,14 +842,7 @@ private struct DevicesDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    SectionTitle(title: "Displays")
-                    Spacer()
-                    Button("Displays Settings") {
-                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Displays-Settings.extension")!)
-                    }
-                    .buttonStyle(.zcLink).font(.caption)
-                }
+                SectionTitle(title: "Displays")
                 ListCard {
                     ForEach(screens, id: \.self) { screen in
                         ValueRow(title: screen.localizedName, value: Self.describe(screen))
@@ -965,42 +889,11 @@ private struct DevicesDetail: View {
 
 private func mbps(_ bits: Double) -> String { "\(Int((bits / 1_000_000).rounded())) Mbps" }
 
-/// What macOS and the battery itself say about its wear and charge.
-private struct BatteryDetail: View {
-    let battery: Battery
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                SectionTitle(title: "Battery")
-                Spacer()
-                Button("Battery Settings") {
-                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Battery-Settings.extension")!)
-                }
-                .buttonStyle(.zcLink).font(.caption)
-            }
-            ListCard {
-                ValueRow(title: "Condition", value: battery.health.map { $0 == "Good" ? "Normal" : $0 } ?? "…", warn: battery.isWorn)
-                ValueRow(title: "Maximum capacity", value: battery.capacity.map { "\($0) %" } ?? "…", warn: battery.isFaded)
-                ValueRow(title: "Charge cycles", value: battery.cycles.map(String.init) ?? "…")
-                if let t = battery.temperature {
-                    ValueRow(title: "Temperature", value: "\(Int(t.rounded())) °C", warn: t >= 40)
-                }
-                if battery.countsDown {
-                    ValueRow(title: battery.charging ? "Time to full" : "Time left", value: battery.clock ?? "Estimating…")
-                } else {
-                    ValueRow(title: "Power", value: battery.state)
-                }
-                if let watts = battery.adapterWatts { ValueRow(title: "Charger", value: "\(watts) W") }
-            }
-        }
-    }
-}
-
 /// The apps that stop the Mac, or its screen, sleeping when idle, read
 /// again every five seconds while the panel shows; a hidden panel keeps its
 /// views, so the loop stops with the panel's reading, not on disappear.
-private struct AwakeList: View {
+struct AwakeList: View {
+    let active: Bool
     let store: Store
     @State private var blockers: [SleepBlocker]?
     @State private var failed = false
@@ -1017,8 +910,8 @@ private struct AwakeList: View {
                 }
             }
         }
-        .task(id: store.monitor.readers.contains(.panel)) {
-            while !Task.isCancelled, store.monitor.readers.contains(.panel) {
+        .task(id: active) {
+            while !Task.isCancelled, active {
                 read()
                 try? await Task.sleep(for: .seconds(5))
             }
@@ -1061,8 +954,8 @@ private struct AwakeList: View {
 /// How the Mac slept over the last day, from the power management log.
 /// pmset takes seconds of CPU to print it, so a reading is kept for five
 /// minutes across detail switches, not taken on a loop.
-private struct SleepList: View {
-    let store: Store
+struct SleepList: View {
+    let active: Bool
     @State private var log = Self.kept?.log
     @State private var failed = false
     @MainActor private static var kept: (log: SleepLog, at: Date)?
@@ -1086,8 +979,8 @@ private struct SleepList: View {
                 }
             }
         }
-        .task(id: store.monitor.readers.contains(.panel)) {
-            guard store.monitor.readers.contains(.panel),
+        .task(id: active) {
+            guard active,
                   Self.kept.map({ Date.now.timeIntervalSince($0.at) > 300 }) ?? true else { return }
             let read = await SleepLog.read(runner: ProcessRunner(timeout: 30))
             guard !Task.isCancelled else { return }
@@ -1179,79 +1072,6 @@ private struct MemoryList: View {
     }
 }
 
-/// A share, 0 to 1, over the last five minutes or as long as it has been
-/// read, with its peak. It reads the history itself, so a new reading
-/// redraws only the chart.
-private struct HistoryChart: View {
-    let title: String
-    let monitor: Monitor
-    let history: KeyPath<Monitor, Recent>
-    @State private var copied = false
-
-    var body: some View {
-        let recent = monitor[keyPath: history]
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                SectionTitle(title: title)
-                Spacer()
-                if let peak = recent.peak, recent.values.count >= 2 {
-                    Text("Peak \(percent(peak)) · last \(recent.span)").font(.caption).foregroundStyle(.secondary)
-                    Button(copied ? "Copied" : "Copy Readings") { copy(recent) }
-                        .buttonStyle(.zcLink).font(.caption)
-                        .help("Copy each reading with its time, for a spreadsheet")
-                }
-            }
-            .task(id: copied) {
-                guard copied else { return }
-                try? await Task.sleep(for: .seconds(2))
-                if !Task.isCancelled { copied = false }
-            }
-            ListCard {
-                // The space stays while the first readings come, so what is
-                // below does not jump.
-                if recent.values.count >= 2 {
-                    chart(recent)
-                } else {
-                    Text("Reading…").font(.caption).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 64)
-                }
-            }
-        }
-    }
-
-    private func copy(_ recent: Recent) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(recent.table(column: title), forType: .string)
-        copied = true
-    }
-
-    private func chart(_ recent: Recent) -> some View {
-        Chart {
-            ForEach(Array(recent.values.enumerated()), id: \.offset) { item in
-                AreaMark(x: .value("Reading", item.offset), y: .value("Share", item.element))
-                    .foregroundStyle(Theme.accent.opacity(0.2))
-                LineMark(x: .value("Reading", item.offset), y: .value("Share", item.element))
-                    .foregroundStyle(Theme.accent)
-            }
-        }
-        .chartXScale(domain: 0...(recent.capacity - 1))
-        .chartYScale(domain: 0...1)
-        .chartXAxis(.hidden)
-        .chartYAxis {
-            AxisMarks(values: [0, 0.5, 1]) { value in
-                AxisGridLine()
-                AxisValueLabel { Text(percent(value.as(Double.self) ?? 0)) }
-            }
-        }
-        .frame(height: 64)
-        .accessibilityElement()
-        .accessibilityLabel("\(title) over the last \(recent.span): now \(percent(recent.values.last ?? 0)), peak \(percent(recent.peak ?? 0))")
-    }
-
-    private func percent(_ share: Double) -> String { "\(Int((share * 100).rounded())) %" }
-}
-
-/// Each kind of core with its load and clock, and a bar for each core.
 private struct CoreList: View {
     let tiers: [CoreTier]
 
@@ -1327,41 +1147,6 @@ private struct SensorList: View {
     private func watts(_ w: Double) -> String { String(format: w < 10 ? "%.1f W" : "%.0f W", w) }
 }
 
-/// The busiest processes by memory or CPU; an app can be quit from here.
-private struct TopList: View {
-    let store: Store
-    let order: Monitor.Order
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SectionTitle(title: order == .memory ? "Using the most memory" : "Using the most CPU")
-            ListCard {
-            if store.monitor.top.isEmpty {
-                ProgressView("Reading apps…").controlSize(.small).frame(maxWidth: .infinity)
-            }
-            ForEach(store.monitor.top) { proc in
-                let app = NSRunningApplication(processIdentifier: proc.pid)
-                HStack(spacing: 8) {
-                    if let icon = app?.icon {
-                        Image(nsImage: icon).resizable().frame(width: 16, height: 16)
-                    } else {
-                        Image(systemName: "gearshape").foregroundStyle(.secondary).frame(width: 16)
-                    }
-                    Text(app?.localizedName ?? proc.name).lineLimit(1)
-                    Spacer()
-                    Text(order == .memory ? Store.bytes(proc.memory, .memory) : "\(Int(proc.cpu.rounded())) %")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    if let app, app.activationPolicy == .regular, app != .current {
-                        Button("Quit") { store.quit(app) }.controlSize(.small).gatedOnBusy(store)
-                    }
-                }
-                .modifier(Hover())
-            }
-            }
-        }
-    }
-}
-
 extension Grade {
     var color: Color {
         switch self {
@@ -1369,6 +1154,33 @@ extension Grade {
         case .good: Theme.good
         case .fair: Theme.warning
         case .poor: Theme.bad
+        }
+    }
+}
+
+private extension Store.MacDetail {
+    var iconSymbol: String {
+        switch self {
+        case .summary: "heart.fill"
+        case .protection: "shield.fill"
+        case .updates: "arrow.down.circle.fill"
+        case .disk: "internaldrive.fill"
+        case .memory: "memorychip"
+        case .cpu: "cpu"
+        case .battery: "battery.100percent"
+        case .network: "wifi"
+        case .devices: "display.2"
+        }
+    }
+
+    var iconColors: [Color] {
+        switch self {
+        case .disk, .updates: Tint.blue
+        case .memory, .summary: Tint.violet
+        case .cpu: Tint.orange
+        case .battery, .protection: Tint.green
+        case .network: Tint.cyan
+        case .devices: Tint.pink
         }
     }
 }

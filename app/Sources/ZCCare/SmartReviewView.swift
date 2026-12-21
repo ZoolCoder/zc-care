@@ -96,11 +96,9 @@ struct SmartResults {
     }
 }
 
-private let reviewAccent = Theme.hex(0xBC218F)
-private let reviewHighlight = Theme.hex(0xECE9F3)
-
 /// Browsing a group only moves focus. Only a selection control changes the plan.
 struct SmartReviewView: View {
+    @Environment(\.appPalette) private var palette
     let care: Care
     let section: SmartSection
     @State private var focused: [SmartSection: SmartSelection.CleanupID] = [:]
@@ -136,9 +134,8 @@ struct SmartReviewView: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(Color.primary)
-        .background(.white)
-        .tint(reviewAccent)
-        .environment(\.colorScheme, .light)
+        .background(palette.review)
+        .tint(palette.accent)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .padding([.top, .bottom, .trailing], 9)
         .disabled(care.reviewing)
@@ -153,7 +150,7 @@ struct SmartReviewView: View {
             HStack(spacing: 18) {
                 Button { care.smartSection = nil } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "chevron.left").foregroundStyle(reviewAccent)
+                        Image(systemName: "chevron.left").foregroundStyle(.tint)
                         Text("Back")
                     }
                 }.keyboardShortcut("[", modifiers: .command)
@@ -168,7 +165,7 @@ struct SmartReviewView: View {
                     if !searching { query = "" }
                 } label: {
                     Image(systemName: searching ? "xmark.circle.fill" : "magnifyingglass")
-                        .foregroundStyle(reviewAccent).frame(width: 22, height: 24)
+                        .foregroundStyle(.tint).frame(width: 22, height: 24)
                 }
                 .accessibilityLabel(searching ? "Close Search" : "Search")
                 .keyboardShortcut("f")
@@ -180,7 +177,7 @@ struct SmartReviewView: View {
                             Button("Name") { byName = true }
                         }
                         .menuStyle(.borderlessButton).fixedSize()
-                        .foregroundStyle(reviewAccent)
+                        .foregroundStyle(.tint)
                     }
                 }
             }
@@ -205,7 +202,7 @@ struct SmartReviewView: View {
                         .foregroundStyle(active ? Color.primary : Color.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 12).frame(height: 41)
-                        .background(active ? reviewHighlight : Color.clear, in: RoundedRectangle(cornerRadius: 11))
+                        .background(active ? palette.highlight : Color.clear, in: RoundedRectangle(cornerRadius: 11))
                         .contentShape(Rectangle())
                 }
                 .accessibilityAddTraits(active ? .isSelected : [])
@@ -236,7 +233,7 @@ struct SmartReviewView: View {
                         let all = rows.allSatisfy { $0.selected && $0.amount == $0.size }
                         Button(all ? "Deselect All Groups" : "Select All Groups") {
                             care.selection.set(Set(rows.map(\.id)), selected: !all, available: results.available)
-                        }.foregroundStyle(reviewAccent).font(.callout.weight(.medium))
+                        }.foregroundStyle(.tint).font(.callout.weight(.medium))
                     }
                 }.padding(.horizontal, 18).padding(.vertical, 19)
                 ScrollView {
@@ -273,11 +270,11 @@ struct SmartReviewView: View {
                 if row.selected {
                     Text(Store.bytes(row.amount)).font(.system(size: 11, weight: .bold)).fixedSize()
                         .padding(.horizontal, 5).padding(.vertical, 3)
-                        .foregroundStyle(.white).background(reviewAccent, in: RoundedRectangle(cornerRadius: 5))
+                        .foregroundStyle(.white).background(palette.check, in: RoundedRectangle(cornerRadius: 5))
                 }
             }
             .padding(.horizontal, 9).frame(minHeight: 63)
-            .background(active ? reviewHighlight : Color.clear, in: RoundedRectangle(cornerRadius: 11))
+            .background(active ? palette.highlight : Color.clear, in: RoundedRectangle(cornerRadius: 11))
             .contentShape(Rectangle())
         }
         .accessibilityLabel(row.name)
@@ -294,7 +291,7 @@ struct SmartReviewView: View {
                 .foregroundStyle(.secondary)
             Button(all ? "Deselect All" : "Select All") {
                 care.selection.setPackages(items, selected: !all, available: results.packages)
-            }.foregroundStyle(reviewAccent).disabled(items.isEmpty)
+            }.foregroundStyle(.tint).disabled(items.isEmpty)
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(items.indices, id: \.self) { index in
@@ -348,25 +345,22 @@ struct SmartReviewView: View {
                         care.smartSection = nil
                         care.open(section == .performance ? .performance : .clutter)
                     }
-                    .foregroundStyle(reviewAccent)
+                    .foregroundStyle(.tint)
                 } else {
                     Button("Deselect All") { care.selection.clearAll() }
-                        .foregroundStyle(reviewAccent)
+                        .foregroundStyle(.tint)
                         .disabled(selected.isEmpty && !results.update)
                         .help("Clear all files and package updates, including hidden selections")
                 }
                 Spacer()
                 Button("Done") { care.smartSection = nil }
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white).padding(.horizontal, 20).frame(height: 39)
-                    .background(LinearGradient(colors: [Theme.hex(0xD728B6), reviewAccent], startPoint: .top, endPoint: .bottom),
-                                in: RoundedRectangle(cornerRadius: 11))
+                    .buttonStyle(GlassActionStyle())
                     .keyboardShortcut(.defaultAction)
                     .help("Return to scan results with these choices")
             }
         }
         .padding(.horizontal, 18).frame(height: 66)
-        .background(Theme.hex(0xF8F7FB))
+        .background(palette.ink.opacity(0.035))
     }
 }
 
@@ -401,7 +395,7 @@ private struct ReviewFiles: View {
             if let entries {
                 files(entries)
             } else if let spot = row.spot {
-                ProgressView("Measuring folder contents…")
+                LoadingStatus("Measuring folder contents…")
                     .controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
                     .task(id: spot.id) {
                         // Saved scan summaries intentionally omit file names.
@@ -435,7 +429,7 @@ private struct ReviewFiles: View {
                     Button(filter.isEmpty ? "None" : "No Matches") { change(on.subtracting(ids)) }
                 } label: {
                     Text(count == 0 ? "None" : count == visible.count ? "All" : "Custom")
-                        .foregroundStyle(reviewAccent)
+                        .foregroundStyle(.tint)
                 }
                 .menuStyle(.borderlessButton).fixedSize()
                 .disabled(visible.isEmpty)
@@ -484,6 +478,7 @@ private struct ReviewFiles: View {
 }
 
 struct ReviewFileLine: View {
+    @Environment(\.appPalette) private var palette
     let url: URL
     let size: Int64
     let checked: Bool
@@ -505,7 +500,7 @@ struct ReviewFileLine: View {
                     }.padding(.leading, 5).contentShape(Rectangle())
                 }.toggleStyle(ReviewCheck())
                 Button { details.toggle() } label: {
-                    Image(systemName: "chevron.right").font(.body.weight(.semibold)).foregroundStyle(reviewAccent)
+                    Image(systemName: "chevron.right").font(.body.weight(.semibold)).foregroundStyle(.tint)
                         .rotationEffect(.degrees(details ? 90 : 0)).frame(width: 20, height: 28)
                 }.accessibilityLabel("Location of \(url.lastPathComponent)")
             }.frame(height: 57)
@@ -515,18 +510,19 @@ struct ReviewFileLine: View {
                         .font(.caption).textSelection(.enabled).foregroundStyle(.secondary)
                     Spacer()
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                        .font(.caption.weight(.medium)).foregroundStyle(reviewAccent)
+                        .font(.caption.weight(.medium)).foregroundStyle(.tint)
                 }.padding(.leading, 26).padding(.bottom, 10)
             }
         }
         .padding(.horizontal, 6)
-        .background(hovering ? reviewHighlight.opacity(0.65) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+        .background(hovering ? palette.highlight.opacity(0.65) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
         .onHover { hovering = $0 }
     }
 }
 
 /// Make the entire line selectable while keeping a native checkbox for VoiceOver.
 private struct ReviewCheck: ToggleStyle {
+    @Environment(\.appPalette) private var palette
     func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
             HStack(spacing: 9) {
@@ -534,7 +530,7 @@ private struct ReviewCheck: ToggleStyle {
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(configuration.isOn ? Color.white : Color.clear)
                     .frame(width: 16, height: 16)
-                    .background(configuration.isOn ? reviewAccent : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                    .background(configuration.isOn ? palette.check : Color.clear, in: RoundedRectangle(cornerRadius: 4))
                     .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(configuration.isOn ? .clear : Color.secondary.opacity(0.5)))
                 configuration.label
             }

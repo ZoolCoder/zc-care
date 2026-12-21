@@ -6,23 +6,32 @@ import ZCCareCore
 
 struct PerformanceView: View {
     @Bindable var care: Care
-    @State private var order = Monitor.Order.cpu
+    private var order: Monitor.Order { care.performanceOrder }
     @State private var showMore = false
-    @State private var part = Part.all
+    private var part: Part { care.performancePart }
 
     /// The segments over the page: all of it, or one section alone.
-    enum Part: String, CaseIterable { case all = "All", maintenance = "Maintenance", agents = "Launch Agents", background = "Background Apps", processes = "Processes" }
+    enum Part: String, CaseIterable { case all = "All", maintenance = "Maintenance", agents = "Launch Agents", background = "Background Apps", processes = "Processes", energy = "Energy" }
+
+    private var subtitle: String {
+        switch part {
+        case .energy: "See what keeps your Mac awake and how it slept."
+        case .processes: order == .cpu ? "Processes using the most CPU" : "Processes using the most memory"
+        default: care.startup.count == 1 ? "1 item starts with your session" : "\(care.startup.count) items start with your session"
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            CareHeader(module: .performance, subtitle: care.startup.count == 1 ? "1 item starts with your session" : "\(care.startup.count) items start with your session",
-                   busy: care.loadingAgents, action: ("Rescan", { Task { await care.loadAgents() } }))
-            Picker("Show", selection: $part) {
+            CareHeader(module: .performance, subtitle: subtitle,
+                       busy: care.loadingAgents && shows(.agents),
+                       action: shows(.agents) ? ("Rescan", { Task { await care.loadAgents() } }) : nil)
+            Picker("Show", selection: $care.performancePart) {
                 ForEach(Part.allCases, id: \.self) { Text(label($0)) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 620)
+            .frame(maxWidth: 700)
             .padding(.horizontal, 28)
             .padding(.bottom, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -81,13 +90,17 @@ struct PerformanceView: View {
                         }
                     }
                     }
+                    if shows(.energy) {
+                        AwakeList(active: true, store: care.store)
+                        SleepList(active: true)
+                    }
                     if shows(.processes) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text("Top Processes").font(.title3.weight(.semibold))
                             Spacer()
                             Toggle("Show 25", isOn: $showMore).toggleStyle(.checkbox).controlSize(.small)
-                            Picker("Sort by", selection: $order) {
+                            Picker("Sort by", selection: $care.performanceOrder) {
                                 Text("CPU").tag(Monitor.Order.cpu)
                                 Text("Memory").tag(Monitor.Order.memory)
                             }
@@ -113,6 +126,7 @@ struct PerformanceView: View {
                 .padding(.horizontal, 28)
                 .padding(.bottom, 70)
             }
+            .id(part == .processes ? subtitle : part.rawValue)
         }
         .onAppear { if care.maintenance.isEmpty { care.loadMaintenance() } }
         // ps every three seconds while the module shows.
@@ -135,7 +149,7 @@ struct PerformanceView: View {
 
     private func label(_ p: Part) -> String {
         let n: Int? = switch p {
-        case .all, .processes: nil
+        case .all, .processes, .energy: nil
         case .maintenance: care.maintenance.count
         case .agents: care.agents.count
         case .background: care.background.count

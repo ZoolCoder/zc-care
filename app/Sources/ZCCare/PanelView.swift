@@ -2,54 +2,28 @@ import AppKit
 import SwiftUI
 import ZCCareCore
 
-/// Both menu bar hosts share this layout and the same live readings.
+/// The dashboard always fills exactly one panel. A narrow display can
+/// substitute detail content without rebuilding the live dashboard.
 struct PanelView: View {
     @Bindable var store: Store
-
-    static let width: CGFloat = 430
-    static let gap: CGFloat = 8
-    static let height: CGFloat = 650
-    var screenSize = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1024, height: 768)
-    var detailsOnRight = false
-
-    private var detail: Store.MacDetail? {
-        store.tab == .mac && store.setupProblem == nil ? store.macDetail : nil
-    }
-
-    private var wide: Bool { screenSize.width >= 2 * Self.width + Self.gap + 16 }
-    var size: CGSize {
-        CGSize(width: wide && detail != nil ? 2 * Self.width + Self.gap : Self.width,
-               height: min(Self.height, screenSize.height - 54))
-    }
+    let inline: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        HStack(spacing: Self.gap) {
-            if wide, !detailsOnRight, let detail { inspector(detail) }
+        let detail = inline && store.tab == .mac && store.setupProblem == nil ? store.macDetail : nil
+        ZStack {
             dashboard
-                .frame(width: Self.width)
-                .background(MenuBackdrop())
-                .clipShape(RoundedRectangle(cornerRadius: 15))
-                .allowsHitTesting(wide || detail == nil)
-                .accessibilityHidden(!wide && detail != nil)
-                .overlay {
-                    if !wide, let detail { inspector(detail) }
-                }
-            if wide, detailsOnRight, let detail { inspector(detail) }
+                .opacity(detail == nil ? 1 : 0)
+                .allowsHitTesting(detail == nil)
+                .accessibilityHidden(detail != nil)
+            if let detail {
+                MonitorDetails(store: store, detail: detail, inline: true)
+                    .id(detail)
+                    .transition(.opacity.combined(with: .offset(x: 10)))
+            }
         }
-        .frame(width: size.width, height: size.height)
-        .environment(\.colorScheme, .dark)
-        .tint(Theme.accent)
-        .buttonStyle(PillButtonStyle())
-        .onAppear { store.refreshIfStale() }
-        // Not .task: closing the panel would cancel a check that takes up to 40 s.
-        .onAppear { Task { await store.system.refreshIfStale() } }
-    }
-
-    private func inspector(_ detail: Store.MacDetail) -> some View {
-        MonitorDetails(store: store, detail: detail)
-            .frame(width: Self.width)
-            .background(MenuBackdrop())
-            .clipShape(RoundedRectangle(cornerRadius: 15))
+        .animation(reduced ? nil : .easeInOut(duration: 0.16), value: detail)
+        .panelChrome()
     }
 
     private var dashboard: some View {
@@ -92,10 +66,10 @@ struct PanelView: View {
                 .id(store.tab)
                 .scrollBounceBehavior(.basedOnSize)
             } else {
-                ProgressView("Reading this Mac…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                LoadingStatus("Reading this Mac…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if store.message != nil || store.busy != nil { StatusLine(store: store).padding(10) }
-            Rectangle().fill(.white.opacity(0.1)).frame(height: 1)
+            Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 1)
             Footer(store: store).padding(.horizontal, 14).frame(height: 49)
         }
     }
@@ -122,7 +96,7 @@ private struct Header: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(store.setupProblem != nil || store.snapshot == nil ? "ZC Care" : store.tab.rawValue)
                 if !store.statusSummary.isEmpty {
-                    Text(store.statusSummary).font(.caption).foregroundStyle(.white.opacity(0.76))
+                    Text(store.statusSummary).font(.caption).foregroundStyle(Color.primary.opacity(0.76))
                 }
             }
             .font(.system(size: 18, weight: .bold))
@@ -192,7 +166,7 @@ private struct Tabs: View {
                     .padding(.horizontal, 5)
                     .padding(.vertical, 5)
                     .frame(maxWidth: .infinity)
-                    .foregroundStyle(store.tab == tab ? Color.white : Color.white.opacity(0.82))
+                    .foregroundStyle(store.tab == tab ? Color.white : Color.primary.opacity(0.82))
                     .background(RoundedRectangle(cornerRadius: 7).fill(store.tab == tab ? Theme.selected : .clear))
                     .contentShape(Rectangle())
                 }
@@ -270,7 +244,7 @@ struct Hover: ViewModifier {
         content
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 8).fill(over ? Color.white.opacity(0.07) : .clear))
+            .background(RoundedRectangle(cornerRadius: 8).fill(over ? Color.primary.opacity(0.07) : .clear))
             .onHover { over = $0 }
     }
 }
@@ -393,8 +367,8 @@ private struct ItemRow: View {
                 .font(.caption2.weight(.semibold))
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
-                .background(Capsule().fill(color))
-                .foregroundStyle(.white)
+                .background(Capsule().fill(color.opacity(0.17)))
+                .foregroundStyle(Color.primary)
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.name).font(.callout).lineLimit(1).truncationMode(.middle)
                 if let note = item.why ?? item.desc {
@@ -415,7 +389,7 @@ private struct ItemRow: View {
         switch item.state {
         case "missing": Theme.warning.opacity(0.85)
         case "differs": Color(red: 0.85, green: 0.7, blue: 0.2)
-        default: .white.opacity(0.25)
+        default: Color.primary.opacity(0.25)
         }
     }
 }
@@ -672,8 +646,8 @@ private struct MacUpdateRow: View {
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                    .background(Capsule().fill(update.restart ? Theme.warning.opacity(0.85) : .white.opacity(0.25)))
-                    .foregroundStyle(.white)
+                    .background(Capsule().fill(update.restart ? Theme.warning.opacity(0.2) : Theme.rim))
+                    .foregroundStyle(Color.primary)
             }
         }
         .modifier(Hover())
@@ -799,6 +773,7 @@ struct FindingRow: View {
             Spacer()
             Button(fixTitle) { Task { await store.fix(check) } }
                 .controlSize(.small)
+                .help("\(fixTitle) — \(check.title)")
                 .disabled(store.busy != nil)
         }
         .modifier(Hover())
@@ -1000,6 +975,9 @@ private struct Footer: View {
                         .keyboardShortcut("r")
                         .disabled(store.refreshing)
                 }
+                Menu("Appearance", systemImage: "circle.lefthalf.filled") {
+                    AppearancePicker().pickerStyle(.inline)
+                }
                 Button("Settings…", systemImage: "gearshape") { store.openSettings?() }.keyboardShortcut(",")
                 Divider()
                 Button("Quit ZC Care", systemImage: "power") { NSApp.terminate(nil) }.keyboardShortcut("q")
@@ -1011,5 +989,15 @@ private struct Footer: View {
             .fixedSize()
         }
         .help("Settings")
+    }
+}
+
+extension View {
+    func panelChrome() -> some View {
+        frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(AppBackdrop())
+            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .tint(Theme.accent)
+            .buttonStyle(PillButtonStyle())
     }
 }

@@ -85,6 +85,6 @@ enum Alerts {
     /// Actions from the menu bar can start while another app is frontmost.
     private static func run(_ alert: NSAlert) -> NSApplication.ModalResponse {
         NSApp.activate()
-        return alert.runModal()
+        return PanelWindow.present(alert)
     }
 }

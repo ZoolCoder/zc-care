@@ -5,6 +5,7 @@ import ZCCareCore
 /// settle into their results as the concurrent reads finish.
 struct SmartScanView: View {
     let care: Care
+    @Environment(\.appPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var progress: SmartScanProgress { care.scanProgress }
     private var active: SmartScanProgress.Group { progress.current?.group ?? .clutter }
@@ -12,7 +13,7 @@ struct SmartScanView: View {
     var body: some View {
         VStack(spacing: 0) {
             Text("Smart Care").font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.83)).frame(height: 60)
+                .foregroundStyle(palette.detail).frame(height: 60)
                 .accessibilityAddTraits(.isHeader)
             GeometryReader { proxy in
                 let topActive = active != .applications && active != .clutter
@@ -44,7 +45,7 @@ struct SmartScanView: View {
                         .font(.headline.monospacedDigit())
                         .contentTransition(.numericText())
                     Text("You can use your Mac while the scan runs.")
-                        .font(.callout).foregroundStyle(.white.opacity(0.72))
+                        .font(.callout).foregroundStyle(palette.detail)
                 }
                 Spacer()
                 Button {
@@ -52,12 +53,13 @@ struct SmartScanView: View {
                 } label: {
                     Label("Minimize", systemImage: "arrow.down.right.and.arrow.up.left")
                 }
+                .buttonStyle(GlassActionStyle(primary: false))
                 .help("Continue scanning in the Dock")
             }
             .frame(height: 82)
         }
         .padding(.horizontal, 26)
-        .foregroundStyle(.white)
+        .foregroundStyle(palette.ink)
     }
 
     private func tile(_ group: SmartScanProgress.Group) -> some View {
@@ -110,21 +112,16 @@ private struct ScanTile: View {
     let done: Bool
     let subtitle: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.appPalette) private var palette
 
     var body: some View {
         let look = group.presentation
-        let shape = RoundedRectangle(cornerRadius: 19, style: .continuous)
         GeometryReader { proxy in
             let w = proxy.size.width
             let h = proxy.size.height
             let size = min(258, min(w * 0.56, h * 0.56))
             ZStack {
-                GlassSurface(tint: look.color.opacity(done ? 0.46 : 0.24), radius: 19)
-                LinearGradient(colors: [opaque ? Theme.sidebar : .white.opacity(0.05),
-                                        look.color.opacity(0.33), look.color],
-                               startPoint: .top, endPoint: .bottom)
-                    .opacity(active ? 1 : 0)
+                GlassSurface(radius: 19, tint: look.color, highlighted: active)
                 if active {
                     Text(look.headline)
                         .font(.system(size: min(37, w * 0.076), weight: .semibold))
@@ -136,7 +133,7 @@ private struct ScanTile: View {
                         .position(x: w / 2, y: h * 0.52)
                     Text(subtitle)
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Theme.floor.opacity(0.85))
+                        .foregroundStyle(palette.detail)
                         .lineLimit(1).minimumScaleFactor(0.75)
                         .frame(width: w - 26)
                         .position(x: w / 2, y: h * 0.91)
@@ -146,59 +143,30 @@ private struct ScanTile: View {
                             Text(look.title).font(.system(size: 16, weight: .semibold))
                                 .lineLimit(1).minimumScaleFactor(0.74)
                             Spacer(minLength: 0)
-                            if done { Image(systemName: "checkmark.circle.fill").foregroundStyle(look.color) }
+                            if done { Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.accent) }
                         }
                         if done {
                             Text(subtitle).font(.system(size: 14, weight: .medium).monospacedDigit())
-                                .lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(.white.opacity(0.82))
+                                .lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(palette.detail)
                         }
                         Spacer()
                     }
                     .padding(15)
                     .zIndex(1)
                 }
-                let compactArt = min(w * 1.16, h * 0.99)
+                let compactArt = max(26, min(w * 0.65, h * 0.52, (h - 64) / 1.12))
                 GlassIcon(look.art, size: active ? size * 0.83 : compactArt)
                     .shadow(color: look.color.opacity(active ? 0.57 : 0.2), radius: 15, y: 6)
                     .opacity(active ? 1 : done ? 0.76 : 0.46)
-                    .position(x: w * (active || h > w ? 0.5 : 0.73),
-                              y: active ? h * 0.52 : h > w ? h * 0.62 : h * 0.81)
+                    .position(x: active ? w * 0.5 : w - compactArt * 0.56 - 14,
+                              y: active ? h * 0.52 : h - compactArt * 0.56 - 10)
             }
             .frame(width: w, height: h)
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(.white.opacity(active ? 0.38 : 0.10)))
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(active ? look.headline : look.title)
         .accessibilityValue(subtitle)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: done)
-    }
-}
-
-/// A quiet light trace around the glass artwork. Only this layer redraws
-/// continuously. The gauge below advances solely on completed reads.
-struct ScanOrbit: View {
-    let tint: Color
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var spinning = false
-
-    var body: some View {
-        ZStack {
-            Circle().stroke(.white.opacity(0.21), lineWidth: 1)
-            Circle().stroke(AngularGradient(colors: [.white, tint, .clear, .clear, tint, .white],
-                                            center: .center), lineWidth: 2)
-            GeometryReader { proxy in
-                let size = proxy.size.width
-                Circle().fill(.white).frame(width: size * 0.045, height: size * 0.045)
-                    .shadow(color: .white, radius: 4)
-                    .position(x: size, y: size / 2)
-            }
-        }
-        .rotationEffect(.degrees(spinning ? 360 : 0))
-        .animation(reduceMotion ? nil : .linear(duration: 2.6).repeatForever(autoreverses: false), value: spinning)
-        .onChange(of: reduceMotion, initial: true) { _, reduced in spinning = !reduced }
-        .accessibilityHidden(true)
-        .allowsHitTesting(false)
     }
 }
 
@@ -210,11 +178,11 @@ struct ScanGauge: View {
         ZStack {
             Circle().fill(Theme.sidebar)
             if progress.finished.isEmpty {
-                Circle().fill(.white).padding(5)
+                Circle().fill(Theme.accent).padding(5)
             }
-            Circle().stroke(.white.opacity(0.3), lineWidth: 1)
+            Circle().stroke(Theme.accent.opacity(0.3), lineWidth: 1)
             Circle().trim(from: 0, to: progress.fraction)
-                .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .stroke(Theme.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 .padding(2).rotationEffect(.degrees(-90))
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.4), value: progress.fraction)
         }

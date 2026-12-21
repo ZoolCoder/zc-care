@@ -101,39 +101,3 @@ struct GlassIcon: View {
         .allowsHitTesting(false)
     }
 }
-
-/// A single pool of light behind the whole window keeps the tint continuous
-/// across the navigation and content. No live backdrop sampling is needed.
-struct Aurora: View {
-    var module: Care.Module = .smartCare
-    var vivid = false
-    @Environment(\.accessibilityReduceTransparency) private var opaque
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    var body: some View {
-        let look = module.look
-        let smart = module == .smartCare
-        let solid = opaque || contrast == .increased
-        let intensity = solid ? 0.12 : vivid ? 1.0 : 0.57
-        let base = smart ? [Theme.hex(0x210A55), Theme.hex(0x270A58), Theme.hex(0x090333)] : look.floor
-        ZStack {
-            Theme.floor
-            LinearGradient(colors: base, startPoint: .topLeading, endPoint: .bottomTrailing)
-                .opacity(smart && !solid ? 1 : intensity * 0.82)
-            GeometryReader { g in
-                let span = max(g.size.width, g.size.height)
-                RadialGradient(colors: [smart ? Theme.hex(0xAB22C4) : look.glow, .clear],
-                               center: UnitPoint(x: 0.69, y: 0.02), startRadius: 0, endRadius: span * 0.64)
-                    .opacity(intensity * (smart ? 0.78 : 0.51))
-                RadialGradient(colors: [smart ? Theme.hex(0x8F29DD) : look.tint[0], .clear],
-                               center: UnitPoint(x: 0.03, y: 0.6), startRadius: 0, endRadius: span * 0.55)
-                    .opacity(intensity * (smart ? 0.57 : 0.28))
-                RadialGradient(colors: [smart ? Theme.hex(0xE02A9D) : look.glow, .clear],
-                               center: UnitPoint(x: 0.41, y: 0.49), startRadius: 0, endRadius: span * 0.3)
-                    .opacity(vivid && !solid ? 0.28 : 0)
-            }
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-    }
-}

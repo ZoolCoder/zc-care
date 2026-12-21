@@ -13,18 +13,10 @@ extension Care {
             diskReadAt = .now
         }
         let runner = ProcessRunner(timeout: 30)
-        let diskutil = "/usr/sbin/diskutil"
-        guard let root = try? await runner.run(diskutil, ["info", "-plist", "/"], env: [:]), root.status == 0,
-              let startup = DiskInfo.startup(root.stdout) else {
-            diskHealth = nil
-            return
-        }
-        // A failed read clears it, so no alert speaks from an old one.
-        let info = try? await runner.run(diskutil, ["info", "-plist", startup.physical], env: [:])
-        diskHealth = info.flatMap { $0.status == 0 ? DiskHealth(diskInfo: $0.stdout) : nil }
-        if let r = try? await runner.run(diskutil, ["apfs", "list", "-plist", startup.container], env: [:]), r.status == 0 {
-            containerSpace = ContainerSpace(apfsList: r.stdout, container: startup.container)
-        }
+        let storage = await StartupStorage.read(using: runner)
+        diskHealth = storage?.health
+        containerSpace = storage?.space
+        guard storage != nil else { return }
         // A failed listing shows none rather than snapshots already thinned.
         let snapshots = try? await runner.run("/usr/bin/tmutil", ["listlocalsnapshots", "/"], env: [:])
         localSnapshots = snapshots.flatMap { $0.status == 0 ? DiskInfo.snapshots(String(decoding: $0.stdout, as: UTF8.self)) : nil } ?? []
