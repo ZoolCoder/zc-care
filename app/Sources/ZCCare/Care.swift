@@ -1413,7 +1413,7 @@ final class Care {
         let ignored = store.ignoreList
         let open = monitor.runningApps()
         let commands = await Monitor.commands()
-        let (removal, removedCount, freed) = await Task.detached {
+        let (removal, attempted, removedCount, freed) = await Task.detached {
             let fresh = AIClutter.find(home: home, claudeTemp: temp, open: open, commands: commands)
             let urls = AIClutter.stillJunk(picked, in: fresh).filter { !ignored.touches($0) }
             let result = Removal.remove(urls, permanently: permanent)
@@ -1425,9 +1425,10 @@ final class Care {
                     bytes += size
                 }
             }
-            return (result, paths.count, bytes)
+            return (result, Set(urls.map(\.path)).count - result.missing.count, paths.count, bytes)
         }.value
-        let missed = max(removal.stayed, picked.flatMap(\.paths).count - removedCount)
+        // A path that vanished, is in use again or is ignored was skipped, not missed.
+        let missed = max(removal.stayed, attempted - removedCount)
         progress(.completed(.init(name: "AI Clutter", bytes: freed, count: removedCount, failures: missed)))
         progress(.started("Refreshing cleanup results"))
         await scanAI()
@@ -2370,12 +2371,30 @@ final class Care {
             }
             lens.movingPath = pick.id
             lens.status = "Moving \(index + 1) of \(picks.count) to Trash…"
-            let result = await Task.detached(priority: .userInitiated) { () -> Removal? in
-                guard pick.isCurrent(home: home) else { return nil }
-                return Removal.trash([pick.url])
+            let (result, other) = await Task.detached(priority: .userInitiated) { () -> (Removal?, String?) in
+                guard pick.isCurrent(home: home) else { return (nil, nil) }
+                var result = Removal.trash([pick.url])
+                let reported = !result.trashed.isEmpty
+                // Keep no record of an item other than the one checked, so
+                // My Activity never offers to put it back in the checked item's folder.
+                // A record with no numbers never moves back; its tag goes too.
+                let other = result.trashed.first(where: pick.isOther)
+                for item in result.trashed where item.inode == nil || pick.isOther(item) { Trashed.untag(item.inTrash) }
+                result.trashed.removeAll(where: pick.isOther)
+                if reported, pick.isStillThere() {
+                    for item in result.trashed { Trashed.untag(item.inTrash) }
+                    result.trashed = []
+                    return (result, other?.inTrash ?? "")
+                }
+                return (result, other?.inTrash)
             }.value
             let failure: String?
-            if let result, result.trashed.contains(where: { $0.original == pick.id }) {
+            if let other {
+                // Someone is swapping folders: give the rest no further try.
+                lens.stopRequested = true
+                failure = other.isEmpty ? "A different item went to the Trash"
+                    : "A different item went to the Trash as \((other as NSString).lastPathComponent)"
+            } else if let result, result.trashed.contains(where: { $0.original == pick.id }) {
                 moved += result.trashed
                 lens.finishedPaths.insert(pick.id)
                 failure = nil
@@ -2402,7 +2421,9 @@ final class Care {
         let items = restored.filter { SpacePath.contains($0.original, below: root) }
         guard !items.isEmpty else { return }
         let measured = await Walks.run { items.compactMap(SpacePage.Return.init) }
-        while scanningSpace { try? await Task.sleep(for: .milliseconds(100)) }
+        while scanningSpace {
+            guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }
+        }
         guard root == lens.root else { return }
         lens.restore(measured.filter { $0.item.matchesOriginal })
         if root == NSHomeDirectory(), let folder = lens.folder(at: root), space?.root != folder {

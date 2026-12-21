@@ -27,7 +27,7 @@ public struct SpacePick: Identifiable, Sendable {
         var root = stat()
         guard Self.eligible(item, home: home),
               lstat(home, &root) == 0, root.st_mode & S_IFMT == S_IFDIR,
-              lstat(item.path, &info) == 0, info.st_dev == root.st_dev, info.st_uid == geteuid(),
+              Self.pin(item.path, home: home, &info), info.st_dev == root.st_dev, info.st_uid == geteuid(),
               info.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG) else { return nil }
         self.node = item
         self.directory = directory
@@ -36,10 +36,37 @@ public struct SpacePick: Identifiable, Sendable {
         changed = info.st_ctimespec
     }
 
+    /// Reads the item from home with no link followed on the way, so a
+    /// folder swapped for a link between checks cannot lend another item's
+    /// numbers. A stat, not an open: a FIFO cannot block it.
+    private static func pin(_ path: String, home: String, _ info: inout stat) -> Bool {
+        let relative = String(path.dropFirst(home.count + 1))
+        guard !relative.hasPrefix("/"), !relative.contains("//") else { return false }
+        let folder = open(home, O_EVTONLY | O_DIRECTORY | O_CLOEXEC)
+        guard folder >= 0 else { return false }
+        defer { close(folder) }
+        return fstatat(folder, relative, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0
+    }
+
+    /// The checked item is still at its path: a move that reported success
+    /// took something else.
+    public func isStillThere() -> Bool {
+        var info = stat()
+        return lstat(id, &info) == 0 && info.st_dev == device && info.st_ino == inode
+    }
+
     public func isCurrent(home: String) -> Bool {
         guard let fresh = Self(node, directory: directory, home: home) else { return false }
         return device == fresh.device && inode == fresh.inode &&
             changed.tv_sec == fresh.changed.tv_sec && changed.tv_nsec == fresh.changed.tv_nsec
+    }
+
+    /// A Trash record of another item: a parent folder swapped for a link
+    /// after the last check sends something else. A record with no numbers
+    /// never moves back, so it needs no match.
+    public func isOther(_ trashed: Trashed) -> Bool {
+        guard let inode = trashed.inode, let device = trashed.device else { return false }
+        return inode != UInt64(self.inode) || device != Int64(self.device)
     }
 
     /// Reject overlaps in either order. A folder includes everything under it.

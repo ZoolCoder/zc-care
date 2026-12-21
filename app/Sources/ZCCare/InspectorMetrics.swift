@@ -118,12 +118,14 @@ struct CapacityBreakdown: View {
 
     var body: some View {
         let total = parts.reduce(Int64(0)) { $0 + $1.bytes }
+        // An empty disk reading must not divide by zero.
+        let scale = Double(max(total, 1))
         HStack(spacing: 20) {
             ZStack {
                 ZStack {
                     ForEach(parts.indices, id: \.self) { index in
-                        let start = Double(parts.prefix(index).reduce(Int64(0)) { $0 + $1.bytes }) / Double(total)
-                        let span = Double(parts[index].bytes) / Double(total)
+                        let start = Double(parts.prefix(index).reduce(Int64(0)) { $0 + $1.bytes }) / scale
+                        let span = Double(parts[index].bytes) / scale
                         let gap = min(0.002, span * 0.12)
                         Circle().trim(from: start + gap, to: start + span - gap)
                             .stroke(parts[index].color.gradient, lineWidth: 19)
