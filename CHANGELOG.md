@@ -4,6 +4,55 @@ Notable changes, newest first. Versions follow [semver](https://semver.org);
 before 1.0 a minor bump may change the config format, and any that does says so
 here with what to edit.
 
+## v0.6.0 — 2026-12-22
+
+A ZC Care release: a redesigned menu bar panel and themes, Smart Care that
+runs only the work you check, Space Lens that moves a selection to the Trash
+and puts it back, and new ways to free space. The zc-care CLI is unchanged
+apart from the Go toolchain.
+
+### zc-care
+
+- Built with Go 1.26.12.
+
+### ZC Care
+
+- Two themes, Aurora (dark) and Liquid Glass (light), apply across the app;
+  System follows macOS. Scan screens are illustrated.
+- The menu bar dashboard stays anchored and opens detail panels with
+  *Back to This Mac*. Its inspectors show battery, storage and drive health
+  from SMART, CPU user and system time, and Top Consumers, which you can
+  pause and resume, with a confirmation before *Quit…*. They open
+  Performance → Processes or Energy.
+- Smart Care: inspect each card, check the work you want, then *Review
+  Changes* and *Run…*. Only the checked work runs, and cancelling stops it.
+- The Cleanup Manager reviews each item, searches with ⌘F and can show only
+  the selected items.
+- Space Lens draws a bubble map with an *Other Items* group. A selection
+  follows you between folders; *Review Selection* moves it to the Trash and
+  *View Log* shows what moved. Put Back from My Activity or Finder updates
+  the live map. A folder whose files are partly APFS clones shows what
+  deleting it frees at least ("frees X+"). Space Lens walks folders itself
+  instead of running `du`, and a scan stops after 15 minutes. *Startup Disk*
+  is now *Disk Details*.
+- New cleanups: temp folders in `/tmp` and go-build folders left by runs
+  that are done; build output of projects idle for 14 days (Flutter, Gradle,
+  Cargo); old Go toolchains and Playwright and Puppeteer browsers; apps
+  installed more than once; and junk Launch Services registrations.
+- Identical files in `node_modules` can be shared as APFS clones of one
+  copy.
+- A daily task caps Docker's build cache at 10 GB, pruning the oldest first.
+- The low-space alert warns under 30 GB or a share of the disk you set
+  (10% by default), names the folders that grew most since the last Space
+  Lens scan, and opens Space Lens.
+- Scans walk folders in parallel and cache sizes. Git runs sandboxed.
+- AI clutter that vanished, came back into use or is ignored is no longer
+  counted as a failed removal.
+- Space Lens checks an item from home with no link followed on its path.
+  Should a folder on that path still be swapped for a link during the move,
+  it keeps no Put Back record of the item that went instead, logs it as a
+  failure, names it and stops the run.
+
 ## v0.5.1 — 2026-12-09
 
 toolshell v0.5.0. The MCP server's plan checks, audit log and output
