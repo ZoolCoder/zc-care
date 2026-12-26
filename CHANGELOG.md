@@ -4,6 +4,14 @@ Notable changes, newest first. Versions follow [semver](https://semver.org);
 before 1.0 a minor bump may change the config format, and any that does says so
 here with what to edit.
 
+## Unreleased
+
+### zc-care
+
+- The doctor's shell history check also works where no atuin session is set,
+  such as a scheduled job, where it used to fail without reading atuin's
+  history. An atuin that lists no commands now counts as a failed check.
+
 ## v0.6.0 — 2026-12-22
 
 A ZC Care release: a redesigned menu bar panel and themes, Smart Care that
