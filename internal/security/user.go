@@ -189,6 +189,14 @@ func (u User) keyExists(key string) bool {
 	return err == nil
 }
 
+// atuinHistory prints every command atuin holds. A failing atuin and an empty
+// list both fail, so neither passes as a clean history: with a data folder set
+// only in the shell's own files, atuin opens a new, empty database. atuin also
+// fails without a session, which only its shell hook sets and a job started by
+// launchd lacks; any session lists every command.
+const atuinHistory = `history=$(ATUIN_SESSION=${ATUIN_SESSION:-00000000000000000000000000000000} atuin history list --cmd-only) || exit 1; ` +
+	`[ -n "$history" ] || { echo "atuin lists no commands" >&2; exit 1; }; printf '%s\n' "$history"`
+
 // historySecrets runs gitleaks over the shell histories and atuin's, and
 // reports which rules matched where. --redact keeps the secret itself out of
 // what gitleaks returns. A scan that failed says so: it is not a clean one.
@@ -218,9 +226,7 @@ func (u User) historySecrets(ctx context.Context) Result {
 		record("~/"+f, out, err)
 	}
 	if u.r.Has("atuin") {
-		// pipefail makes a failing atuin fail the scan, not pass it as empty.
-		out, err := output(ctx, u.r, scanTimeout, "/bin/sh", "-c",
-			"set -o pipefail; atuin history list --cmd-only | gitleaks stdin "+strings.Join(scan, " "))
+		out, err := output(ctx, u.r, scanTimeout, "/bin/sh", "-c", atuinHistory+" | gitleaks stdin "+strings.Join(scan, " "))
 		record("atuin", out, err)
 	}
 	var detail []string

@@ -157,11 +157,50 @@ func TestHistoryScanThatFailedIsNotClean(t *testing.T) {
 
 func TestAtuinHistoryFailsTheScanWhenAtuinFails(t *testing.T) {
 	dir := home(t, nil)
-	line := "/bin/sh -c set -o pipefail; atuin history list --cmd-only | gitleaks stdin " + gitleaksScan
+	line := "/bin/sh -c " + atuinHistory + " | gitleaks stdin " + gitleaksScan
 	f := &sh.Fake{Programs: []string{"gitleaks", "atuin"}, Err: map[string]error{line: errors.New("atuin: exit status 1: no database")}}
 	r := User{r: f, home: dir}.historySecrets(context.Background())
 	if !r.Warn || !strings.Contains(r.Detail, "gitleaks failed: atuin: ") {
 		t.Errorf("%+v", r)
+	}
+}
+
+// standIns puts scripts first on PATH in place of the real programs.
+func standIns(t *testing.T, scripts map[string]string) {
+	t.Helper()
+	bin := t.TempDir()
+	for name, script := range scripts {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+}
+
+// The real shell line, with stand-ins that behave as atuin and gitleaks do: a
+// job started by launchd has no atuin session, and its history must still be read.
+func TestAtuinHistoryIsScannedWithoutASession(t *testing.T) {
+	standIns(t, map[string]string{
+		"atuin":    `[ -n "$ATUIN_SESSION" ] || { echo 'Failed to find $ATUIN_SESSION' >&2; exit 1; }; echo "leaked in $ATUIN_SESSION"`,
+		"gitleaks": `if grep -q "leaked in $WANT_SESSION"; then echo '[{"RuleID":"github-pat"}]'; else echo '[]'; fi`,
+	})
+	for session, want := range map[string]string{"": strings.Repeat("0", 32), "0199": "0199"} {
+		t.Setenv("ATUIN_SESSION", session)
+		t.Setenv("WANT_SESSION", want)
+		r := User{r: sh.Exec{}, home: home(t, nil)}.historySecrets(context.Background())
+		if !r.Warn || !strings.HasPrefix(r.Detail, "atuin: github-pat x1;") {
+			t.Errorf("session %q: %+v", session, r)
+		}
+	}
+}
+
+func TestAtuinHistoryThatIsEmptyOrFailsIsNotClean(t *testing.T) {
+	for script, want := range map[string]string{"exit 0": "atuin lists no commands", "echo ls; echo broken >&2; exit 1": "broken"} {
+		standIns(t, map[string]string{"atuin": script, "gitleaks": "cat >/dev/null; echo '[]'"})
+		r := User{r: sh.Exec{}, home: home(t, nil)}.historySecrets(context.Background())
+		if !r.Warn || !strings.HasPrefix(r.Detail, "gitleaks failed: atuin: ") || !strings.HasSuffix(r.Detail, want) {
+			t.Errorf("%s: %+v", script, r)
+		}
 	}
 }
 
